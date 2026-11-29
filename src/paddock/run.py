@@ -9,6 +9,10 @@ for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         try: _stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception: pass
+# Scripts arrive as UTF-8 too (a cp1252 read turns "café" into "cafÃ©"); -sig drops PowerShell's BOM.
+if hasattr(sys.stdin, "reconfigure"):
+    try: sys.stdin.reconfigure(encoding="utf-8-sig")
+    except Exception: pass
 
 from . import _ipc
 

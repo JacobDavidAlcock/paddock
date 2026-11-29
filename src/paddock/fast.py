@@ -84,6 +84,7 @@ def main():
     if tab is None or sys.platform == "win32" or os.environ.get("PD_ZYGOTE") == "0" or sys.stdin.isatty():
         from . import run
         return run.main()
+    sys.stdin.reconfigure(encoding="utf-8-sig")  # as run.py does: scripts are UTF-8 whatever the locale
     code = sys.stdin.read()
     if code.strip():
         exit_code = _via_zygote(code, tab, args)
