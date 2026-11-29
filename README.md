@@ -134,8 +134,8 @@ three forms filled by parallel sub-agents) given to Claude Code with one browser
   session, events, dialogs, journal and recent responses. Handles survive daemon restarts.
 - Tab sessions enable only `Page`, `Network` and auto-attach. `js()`, `snapshot()` and refs live in an isolated world.
 - Read-only calls are retried when a navigation swaps the document; a lost isolated world is recreated.
-- Background tabs: `paddock check-throttle` measures how much your Chrome slows them; `PD_KEEP_ACTIVE=1` or
-  `PD_TAB_WINDOW=1` if it does.
+- Background tabs: agent tabs use focus emulation, so Chrome does not slow them (`PD_KEEP_ACTIVE=0` turns it off).
+  `paddock check-throttle` measures your Chrome with and without it.
 - Guides for browser mechanics: `paddock guide`. Safety settings: `paddock guide safety`.
 
 ## Privacy

@@ -98,4 +98,4 @@ def test_check_throttle_reports(browser):
     run, _ = browser
     out = _cli(run, "check-throttle", "--quick")
     assert out.returncode == 0, out.stderr
-    assert "timers/s" in out.stdout and "with PD_KEEP_ACTIVE" in out.stdout
+    assert "timers/s" in out.stdout and "with focus emulation" in out.stdout

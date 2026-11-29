@@ -71,9 +71,10 @@ Details: `paddock guide local-chrome`.
 
 ## Background tabs
 
-Agent tabs run in the background, and Chrome slows hidden tabs. `paddock check-throttle` measures it on your Chrome
-and says whether to set `PD_KEEP_ACTIVE=1` (focus emulation on agent tabs) or `PD_TAB_WINDOW=1` (each agent tab in
-its own window).
+Agent tabs run in the background, and Chrome slows hidden tabs: on Chrome 158 a hidden tab runs about 5 timers a
+second and no animation frames. So paddock shows each agent tab to its page as visible and focused (focus emulation),
+which makes every `observe()` about 0.6 s faster. Set `PD_KEEP_ACTIVE=0` to turn that off. `paddock check-throttle`
+measures your Chrome with and without it, and says when `PD_TAB_WINDOW=1` (each agent tab in its own window) helps more.
 
 ## Another browser, no popups
 

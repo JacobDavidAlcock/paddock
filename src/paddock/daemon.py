@@ -769,7 +769,9 @@ class Daemon:
             except Exception as e:
                 log(f"{method} on {session_id}: {e}")
         extra = []
-        if os.environ.get("PD_KEEP_ACTIVE") == "1":  # see `paddock check-throttle`: background tabs at full speed
+        # Chrome slows hidden tabs (timers to ~5/s, no animation frames): agent tabs run as a tab the person is looking
+        # at instead. PD_KEEP_ACTIVE=0 turns it off; `paddock check-throttle` measures both.
+        if os.environ.get("PD_KEEP_ACTIVE", "1") != "0":
             extra = [send("Emulation.setFocusEmulationEnabled", {"enabled": True}),
                      send("Page.setWebLifecycleState", {"state": "active"})]
         await asyncio.gather(

@@ -3,7 +3,8 @@
 Every agent tab is a background tab. Chrome slows timers in hidden tabs (to once a second after 10 s,
 and harder after 5 minutes) and stops requestAnimationFrame entirely, so some pages load, animate or
 react slowly. This measures it on your own Chrome, then measures again with focus emulation and an
-"active" lifecycle state (what PD_KEEP_ACTIVE=1 applies to every agent tab), and says what to set."""
+"active" lifecycle state (what paddock applies to every agent tab unless PD_KEEP_ACTIVE=0), and says what to set."""
+import os
 import json, sys, time
 
 PROBE = r"""new Promise(done => {
@@ -39,7 +40,6 @@ def run_cli(args):
         helpers.cdp("Emulation.setFocusEmulationEnabled", enabled=True)
         helpers.cdp("Page.setWebLifecycleState", state="active")
         kept = _probe(js)
-        helpers.cdp("Emulation.setFocusEmulationEnabled", enabled=False)
         shots = []
         for _ in range(3):  # agents screenshot their background tabs; Chrome must render a hidden tab to do it
             t0 = time.monotonic()
@@ -50,7 +50,9 @@ def run_cli(args):
                 shots.append(float("inf"))
     finally:
         helpers.close_tab(tab)
-    rows = [("just opened", fresh), (f"hidden {hidden_wait}s", later), ("with PD_KEEP_ACTIVE", kept)]
+    rows = [("just opened", fresh), (f"hidden {hidden_wait}s", later), ("with focus emulation", kept)]
+    if os.environ.get("PD_KEEP_ACTIVE", "1") != "0":  # the daemon gave the tab focus emulation as it attached
+        print("\nagent tabs get focus emulation (on by default): run with PD_KEEP_ACTIVE=0 to measure Chrome without it")
     print(f"\n{'':22}{'visibility':>12}{'timers/s':>10}{'frames/s':>10}")
     for label, r in rows:
         print(f"{label:22}{r['visibility']:>12}{r['timers_per_s']:>10}{r['frames_per_s']:>10}")
@@ -64,9 +66,12 @@ def run_cli(args):
     print()
     if not slow:
         print("Background agent tabs run at full speed here: nothing to change.")
+    elif helped and os.environ.get("PD_KEEP_ACTIVE") == "0":
+        print("Chrome slows background agent tabs, and focus emulation helps, but PD_KEEP_ACTIVE=0 turns it off. "
+              "Unset it (then `paddock --reload`). Pages see document.hasFocus() as true, as for a person using the tab.")
     elif helped:
-        print("Chrome slows background agent tabs, and focus emulation helps. Set PD_KEEP_ACTIVE=1 for the daemon "
-              "(then `paddock --reload`). Pages can see document.hasFocus() as true, as for a person using the tab.")
+        print("Chrome slows background agent tabs; the focus emulation paddock applies to them (on by default) brings "
+              "them to full speed. Nothing to change.")
     else:
         print("Chrome slows background agent tabs and focus emulation does not help. Set PD_TAB_WINDOW=1 so each agent "
               "tab opens in its own window, and keep those windows uncovered (a second display or desktop).")
