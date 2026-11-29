@@ -154,7 +154,7 @@ REPLAY_DAYS = float(os.environ.get("PD_REPLAY_DAYS", 3))
 REPLAY_EVERY = 1.5  # seconds between collections of each active tab's recorded events
 JOURNAL_DAYS = float(os.environ.get("PD_JOURNAL_DAYS", 7))  # days of journal files kept on disk
 # Requests that only read harness state: not actions, so not journaled.
-QUIET = {"ping", "trail", "network_log", "console", "drain_events", "pending_dialog", "network", "session", "current_tab", "journal", "thumb", "tabs",
+QUIET = {"ping", "trail", "network_log", "console", "drain_events", "pending_dialog", "network", "session", "current_tab", "journal", "live", "frame", "tabs",
          "ask_status", "frames", "responses", "contexts", "connection_status", "iframe_target"}
 # PD_READONLY=1: agents may look but not act. js() is trusted code and still runs.
 READONLY_METHODS = {"Page.handleJavaScriptDialog", "DOM.setFileInputFiles", "DOM.setAttributeValue", "DOM.setAttributesAsText", "DOM.setNodeValue",
@@ -534,11 +534,17 @@ class Tab:
     console_msgs: deque = field(default_factory=lambda: deque(maxlen=500))
     replay_doc: int = -1  # the document (doc) the replay recorder runs in; another one means install it again
     loading: str | None = None  # requestId of a main-frame document request still on its way: a navigation in flight
+    viewers: dict = field(default_factory=dict)  # live view in `paddock watch`: viewer id -> (lease end, width, fps)
+    cast: tuple | None = None  # (session, width, fps) of the running screencast
+    frame: dict | None = None  # its newest frame: {n, data (base64 JPEG)}
+    frame_ready: asyncio.Event = field(default_factory=asyncio.Event)  # set, then replaced, on each new frame
+    next_ack: float = 0.0  # monotonic time the next frame may be acked: acks spaced 1/fps apart cap the frame rate
 
     def watched(self):
         now = time.time()
         self.network = {w: end for w, end in self.network.items() if end > now}  # a killed script's lease runs out
-        return bool(self.network)
+        self.viewers = {v: x for v, x in self.viewers.items() if x[0] > now}  # so does a closed dashboard's
+        return bool(self.network or self.viewers)
 
 
 class Daemon:
@@ -690,7 +696,7 @@ class Daemon:
     async def _detach(self, t):
         async with t.lock:
             if t.session:
-                sid, t.session, t.dialog, t.world = t.session, None, None, None
+                sid, t.session, t.dialog, t.world, t.cast = t.session, None, None, None, None  # a screencast ends with it
                 t.frames.clear(); t.child_worlds.clear()
                 self.by_session = {s: h for s, h in self.by_session.items() if h != t.handle}
                 await _silent(self.cdp.send_raw("Target.detachFromTarget", {"sessionId": sid}))
@@ -815,6 +821,8 @@ class Daemon:
         t = self.tabs.get(h)
         if t is None:
             return
+        if method == "Page.screencastFrame":  # a live-view frame: kept apart, never in the agent's event buffer
+            return self._on_frame(t, params, session_id)
         t.events.append({"method": method, "params": params, "session_id": session_id})
         if method == "Page.javascriptDialogOpening" and session_id == t.session:
             t.dialog = params
@@ -843,6 +851,42 @@ class Daemon:
             r = params.get("response") or {}
             t.responses.append({"id": params.get("requestId"), "url": r.get("url", ""), "status": r.get("status"),
                                 "type": params.get("type"), "mime": r.get("mimeType", ""), "at": time.time()})
+
+    # --- live view (`paddock watch`): a screencast while someone looks, at the largest size and rate asked for ---
+
+    async def _cast(self, t):
+        """Start, retune or stop the tab's screencast to match its live viewers."""
+        live = t.viewers.values()
+        want = (max(w for _, w, _ in live), max(f for _, _, f in live)) if live else None
+        if want is None:
+            if t.cast and t.cast[0] == t.session:
+                await _silent(self.cdp.send_raw("Page.stopScreencast", {}, session_id=t.session))
+            t.cast = None
+            return
+        session = await self._session(t)
+        if t.cast == (session, *want):
+            return
+        width, fps = want
+        if t.cast and t.cast[0] == session:  # Chrome keeps a running screencast's size: stop it to change it
+            await _silent(self.cdp.send_raw("Page.stopScreencast", {}, session_id=session))
+        # Chrome sends a frame only when the page repaints, so an idle tab costs nothing; maxHeight 2x for tall windows.
+        await self.cdp.send_raw("Page.startScreencast", {"format": "jpeg", "quality": 60, "maxWidth": width,
+                                                         "maxHeight": width * 2}, session_id=session)
+        t.cast = (session, width, fps)
+
+    def _on_frame(self, t, p, session_id):
+        if session_id != t.session:
+            return
+        t.frame = {"n": (t.frame["n"] + 1) if t.frame else 1, "data": p.get("data")}
+        ready, t.frame_ready = t.frame_ready, asyncio.Event()
+        ready.set()
+        # Chrome sends more frames only as they are acked: spacing the acks 1/fps apart caps the rate, so a busy page
+        # never floods the connection the agents' commands share.
+        now = time.monotonic()
+        delay = max(0.0, t.next_ack - now)
+        t.next_ack = now + delay + 1 / (t.cast[2] if t.cast else 5)
+        asyncio.get_running_loop().call_later(delay, lambda: asyncio.ensure_future(_silent(self.cdp.send_raw(
+            "Page.screencastFrameAck", {"sessionId": p.get("sessionId")}, session_id=session_id))))
 
     def _note_request(self, t, method, p):
         """The tab's recent requests (network_log()): url, method, type, status, size, time, failure."""
@@ -1263,17 +1307,32 @@ class Daemon:
                 await _silent(self.cdp.send_raw("Target.disposeBrowserContext", {"browserContextId": cid}))
                 self._save()
             return {"closed": bool(cid)}
-        if meta in ("pause", "resume", "answer", "thumb", "show"):  # the person, from `paddock watch` or the CLI
+        if meta == "frame":  # live view: each tab's newest frame past after[tab], waiting up to `wait` s for the first
+            after = {str(h): int(n) for h, n in (req.get("after") or {}).items()}
+            tabs = {h: t for h in after if (t := self.tabs.get(h)) and not t.gone}
+            newer = lambda: {h: t.frame for h, t in tabs.items() if t.frame and t.frame["n"] > after[h]}
+            if tabs and not newer():
+                waits = [asyncio.ensure_future(t.frame_ready.wait()) for t in tabs.values()]
+                await asyncio.wait(waits, timeout=min(float(req.get("wait") or 2), 10), return_when=asyncio.FIRST_COMPLETED)
+                for w in waits:
+                    w.cancel()
+            return {"frames": newer()}
+        if meta in ("pause", "resume", "answer", "show", "live"):  # the person: `paddock watch`, the CLI
             t = self._resolve({**req, "person": True}, hold=False, touch=False)
+            if meta == "live":  # a viewer opened, renewed or closed a tab's live view
+                viewer = str(req.get("watch") or "")
+                if req.get("on"):
+                    t.viewers[viewer] = (time.time() + min(float(req.get("lease") or 10), 60),
+                                         max(160, min(int(req.get("width") or 480), 1600)),
+                                         max(1, min(int(req.get("fps") or 5), 30)))
+                else:
+                    t.viewers.pop(viewer, None)
+                t.watched()  # drops expired leases
+                await self._cast(t)
+                return {"viewers": len(t.viewers)}
             if meta == "show":
                 await self.cdp.send_raw("Target.activateTarget", {"targetId": t.target})
                 return {"tab": t.handle}
-            if meta == "thumb":
-                if not t.session:
-                    return {"error": "no-session: the tab is not attached"}
-                shot = await self.cdp.send_raw("Page.captureScreenshot", {"format": "jpeg", "quality": 50, "optimizeForSpeed": True},
-                                               session_id=t.session)
-                return {"data": shot.get("data")}
             if meta in ("pause", "resume"):
                 t.paused = meta == "pause"
                 if t.paused and req.get("activate"):

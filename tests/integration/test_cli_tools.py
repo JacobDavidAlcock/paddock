@@ -36,7 +36,10 @@ def test_dashboard_shows_agents_and_lets_the_person_step_in(browser):
         state = json.loads(get("/api/state").read())
         card = next(t for t in state["tabs"] if t["tab"] == tab)
         assert card["held"] and card["label"] == "shopper" and card["last"]["what"] == "snapshot"
-        assert get(f"/api/thumb/{tab}").read()[:2] == b"\xff\xd8"  # a JPEG
+        live = get(f"/api/live?tabs={tab}&w=320&fps=5")  # its live view: `<tab> <length>\n`, then a JPEG
+        head = live.readline().decode().split()
+        assert head[0] == tab and live.read(int(head[1]))[:2] == b"\xff\xd8"
+        live.close()
         post = urllib.request.Request(base + "/api/pause", data=json.dumps({"tab": tab}).encode(), method="POST",
                                       headers={"X-Paddock-Token": token, "Content-Type": "application/json"})
         assert json.loads(urllib.request.urlopen(post, timeout=10).read())["paused"] is True

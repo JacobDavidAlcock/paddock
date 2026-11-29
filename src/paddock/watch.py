@@ -1,6 +1,7 @@
 """`paddock watch`: see what every agent is doing in your browser, and step in.
 
-A small page on 127.0.0.1 with a random token in its URL. It shows each agent tab live, the
+A small page on 127.0.0.1 with a random token in its URL. It shows each agent tab live (a screencast that runs
+only while the page is open, and sends a frame only when the tab repaints), the
 questions agents are waiting on, and recent actions; you can answer, take over, pause or close.
 Nothing leaves the machine: it talks to the local daemon over its socket."""
 import base64, json, os, secrets, sys, threading, time
@@ -107,14 +108,53 @@ class Handler(BaseHTTPRequestHandler):
                 if not (tab[:1] == "t" and tab[1:].isdigit()):
                     return self._send(404, {"error": "no such tab"})
                 return self._send(200, replay.html(tab).encode(), "text/html; charset=utf-8")
-            if path.startswith("/api/thumb/"):
-                r = daemon({"meta": "thumb", "tab": path.rsplit("/", 1)[1], "scale": 0.5})
-                if r.get("data"):
-                    return self._send(200, base64.b64decode(r["data"]), "image/jpeg")
-                return self._send(404, {"error": r.get("error", "no image")})
+            if path == "/api/live":
+                return self._live(parse_qs(urlparse(self.path).query))
         except (OSError, ValueError) as e:
             return self._send(503, {"error": f"daemon unreachable: {e}"})
         self._send(404, {"error": "not found"})
+
+    def _live(self, q):
+        """Live view of several tabs in one response, for as long as the page keeps it open: each frame is
+        `<tab> <length>\\n` then the JPEG. One stream for the whole grid: a browser opens only 6 connections a host."""
+        tabs = [t for t in (q.get("tabs") or [""])[0].split(",") if t][:32]
+        width, fps = int((q.get("w") or ["480"])[0]), int((q.get("fps") or ["5"])[0])
+        viewer = secrets.token_hex(6)
+
+        def lease(on):  # the daemon screencasts a tab only while a viewer's lease on it runs
+            for tab in tabs:
+                daemon({"meta": "live", "tab": tab, "watch": viewer, "on": on, "width": width, "fps": fps, "lease": 10})
+
+        lease(True)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        after, renewed, wrote = {t: 0 for t in tabs}, time.monotonic(), time.monotonic()
+        try:
+            while True:
+                if time.monotonic() - renewed > 3:
+                    lease(True)
+                    renewed = time.monotonic()
+                out = b""
+                for tab, f in daemon({"meta": "frame", "after": after, "wait": 2}).get("frames", {}).items():
+                    if tab in after:
+                        after[tab] = f["n"]
+                        jpeg = base64.b64decode(f["data"])
+                        out += f"{tab} {len(jpeg)}\n".encode() + jpeg
+                if not out and time.monotonic() - wrote > 5:
+                    out = b"\n"  # nothing changed: a keep-alive, so a closed page shows up as a failed write
+                if out:
+                    self.wfile.write(out)
+                    self.wfile.flush()
+                    wrote = time.monotonic()
+        except (OSError, ValueError):
+            pass  # the page closed the stream, or the daemon went away
+        finally:
+            try:
+                lease(False)
+            except (OSError, ValueError):
+                pass
 
     def do_POST(self):
         if not self._allowed():
@@ -183,7 +223,7 @@ button:hover{border-color:var(--muted)}button.primary{background:var(--accent);b
 button.danger:hover{border-color:var(--bad);color:var(--bad)}button.ghost{border-color:transparent;background:transparent;color:var(--muted);padding:5px 8px}button.ghost:hover{color:var(--ink);background:var(--line)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:var(--shadow);display:flex;flex-direction:column}
-.shot{aspect-ratio:16/10;background:var(--line);position:relative;overflow:hidden}.shot img{width:100%;height:100%;object-fit:cover;object-position:top left;display:block;transition:opacity .25s}
+.shot{aspect-ratio:16/10;background:var(--line);position:relative;overflow:hidden}.shot img{width:100%;height:100%;object-fit:cover;object-position:top left;display:block;transition:opacity .25s}.shot img[src=""]{visibility:hidden}
 .badge{position:absolute;top:10px;right:10px;background:rgba(0,0,0,.62);color:#fff;font-size:11.5px;font-weight:600;border-radius:6px;padding:2px 7px;backdrop-filter:blur(6px)}
 .badge.paused{background:var(--warn)}
 .body{padding:12px 14px 10px;display:flex;flex-direction:column;gap:3px;flex:1}
@@ -198,6 +238,10 @@ button.danger:hover{border-color:var(--bad);color:var(--bad)}button.ghost{border
 .row .what{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row.err .what{color:var(--bad);white-space:normal}
 details{margin-top:28px}summary{cursor:pointer;color:var(--muted);font-size:13px}
 .others{margin-top:10px;display:flex;flex-direction:column;gap:6px}.other{display:flex;gap:10px;align-items:center;font-size:13px}.other span{color:var(--muted)}
+.shot{cursor:zoom-in}
+.big{position:fixed;inset:0;background:rgba(10,10,12,.78);backdrop-filter:blur(4px);display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;z-index:10}
+.big.open{display:flex}.big img{width:min(1100px,100%);height:auto;max-height:calc(100vh - 100px);object-fit:contain;border-radius:10px;background:var(--panel);box-shadow:0 12px 48px rgba(0,0,0,.45)}.big img[src=""]{min-width:min(640px,100%);min-height:360px}
+.bigbar{display:flex;align-items:center;gap:10px;color:#fff;font-size:13px}.bigbar .dot{background:var(--ok)}.bigbar button{background:rgba(255,255,255,.12);border-color:transparent;color:#fff}
 .off{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--bad);color:#fff;border-radius:10px;padding:8px 14px;font-size:13px;display:none}
 </style></head><body><main>
 <header><h1>Paddock</h1><span class="sub" id="status"><span class="dot"></span>connecting…</span></header>
@@ -205,7 +249,9 @@ details{margin-top:28px}summary{cursor:pointer;color:var(--muted);font-size:13px
 <h2>Agents</h2><div id="agents" class="grid"></div>
 <details id="othersBox"><summary id="othersSum"></summary><div id="others" class="others"></div></details>
 <h2>Activity</h2><div id="feed" class="feed"></div>
-</main><div class="off" id="off">Lost contact with the daemon. Retrying…</div>
+</main><div class="big" id="big" onclick="if (event.target === this) collapse()">
+<div class="bigbar"><span class="dot"></span><span>live · <b id="bigTitle"></b></span><button onclick="collapse()">Close (Esc)</button></div>
+<img id="bigImg" alt="" src=""></div><div class="off" id="off">Lost contact with the daemon. Retrying…</div>
 <script>
 const TOKEN = new URLSearchParams(location.search).get("t") || "";
 const $ = id => document.getElementById(id);
@@ -247,20 +293,66 @@ const answer = (tab, kind, ask) => api("/api/answer", {tab, answer: kind, ask, n
   if (r && r.error) alert(r.error.startsWith("question-changed") ? "The question changed before you answered:\n\n" + r.error.split(": ").slice(1).join(": ") : r.error);
   refresh();
 });
-const thumbs = {}, thumbAt = {};
-async function thumb(tab, active) {
-  const due = active ? 1500 : 8000;
-  if (Date.now() - (thumbAt[tab] || 0) < due) return;
-  thumbAt[tab] = Date.now();
-  try {
-    const blob = await api("/api/thumb/" + tab);
-    if (!(blob instanceof Blob)) return;
-    const url = URL.createObjectURL(blob), img = document.querySelector(`img[data-tab="${tab}"]`);
-    if (thumbs[tab]) URL.revokeObjectURL(thumbs[tab]);
-    thumbs[tab] = url;
-    if (img) img.src = url;
-  } catch {}
+// Live view: the daemon streams a tab's frames only while this page shows it, and only when the page repaints.
+// One stream carries the whole grid (`<tab> <length>\n` + JPEG): a browser opens only 6 connections to a host.
+async function pump(tabs, w, fps, onFrame, signal) {
+  const r = await fetch(`/api/live?tabs=${tabs.join(",")}&w=${w}&fps=${fps}`, {headers: {"X-Paddock-Token": TOKEN}, signal});
+  if (!r.ok) throw new Error(r.status);
+  const reader = r.body.getReader(), text = new TextDecoder();
+  let buf = new Uint8Array(0);
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) return;
+    const joined = new Uint8Array(buf.length + value.length);
+    joined.set(buf); joined.set(value, buf.length); buf = joined;
+    for (;;) {
+      const nl = buf.indexOf(10);
+      if (nl < 0) break;
+      const [tab, len] = text.decode(buf.subarray(0, nl)).split(" ");
+      if (!tab) { buf = buf.subarray(nl + 1); continue; }  // keep-alive
+      if (buf.length < nl + 1 + +len) break;
+      onFrame(tab, buf.slice(nl + 1, nl + 1 + +len));
+      buf = buf.subarray(nl + 1 + +len);
+    }
+  }
 }
+const frameUrl = (old, bytes) => { if (old) URL.revokeObjectURL(old); return URL.createObjectURL(new Blob([bytes], {type: "image/jpeg"})); };
+const thumbs = {};
+let grid = {key: "", ctl: null};
+function live(tabs) {  // keep one grid stream open for exactly these tabs; none while this page is hidden
+  const key = document.hidden ? "" : tabs.join(",");
+  if (key === grid.key) return;
+  grid.ctl?.abort();
+  grid = {key, ctl: key ? new AbortController() : null};
+  if (!key) return;
+  const ctl = grid.ctl;
+  pump(tabs, 480, 5, (tab, bytes) => {
+    thumbs[tab] = frameUrl(thumbs[tab], bytes);
+    const img = document.querySelector(`img[data-tab="${tab}"]`);
+    if (img) img.src = thumbs[tab];
+  }, ctl.signal).catch(() => {}).finally(() => { if (grid.ctl === ctl) grid.key = ""; });  // the next refresh reopens it
+}
+let big = {tab: null, ctl: null, url: null};
+function expand(tab) {
+  collapse();
+  big = {tab, ctl: new AbortController(), url: null};
+  $("bigTitle").textContent = tab;
+  $("big").classList.add("open");
+  const mine = big;
+  pump([tab], 1024, 12, (_, bytes) => { if (big === mine) $("bigImg").src = big.url = frameUrl(big.url, bytes); }, mine.ctl.signal).catch(() => {});
+}
+function collapse() {
+  big.ctl?.abort();
+  if (big.url) URL.revokeObjectURL(big.url);
+  big = {tab: null, ctl: null, url: null};
+  $("bigImg").src = "";
+  $("big").classList.remove("open");
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape") collapse(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { live([]); if (big.tab) { const tab = big.tab; collapse(); big.resume = tab; } }
+  else { refresh(); if (big.resume) expand(big.resume); }
+});
 function render(s) {
   const now = s.now, held = s.tabs.filter(t => t.held), others = s.tabs.filter(t => !t.held && t.url.startsWith("http"));
   const asks = s.tabs.filter(t => t.ask);
@@ -282,7 +374,7 @@ function render(s) {
     keep.add(t.tab);
     const err = t.last && t.last.error, live = t.last && now - t.last.at < 30;
     const state = t.paused ? "paused" : err ? "err" : live ? "live" : "";
-    return `<div class="card"><div class="shot"><img data-tab="${t.tab}" alt="" src="${thumbs[t.tab] || ""}">
+    return `<div class="card"><div class="shot" onclick="expand('${t.tab}')" title="Watch live"><img data-tab="${t.tab}" alt="" src="${thumbs[t.tab] || ""}">
         <span class="badge ${t.paused ? "paused" : ""}">${esc(t.tab)}${t.paused ? " · paused" : ""}</span></div>
       <div class="body"><div class="title"><span class="dot ${state}"></span>${esc(t.title || host(t.url) || "New tab")}</div>
         <div class="host">${esc(host(t.url))}</div>
@@ -294,7 +386,9 @@ function render(s) {
         ${t.paused ? `<button class="ghost" onclick="act('resume','${t.tab}')">Resume</button>` : `<button class="ghost" onclick="act('pause','${t.tab}')">Pause</button>`}
         <span style="flex:1"></span><button class="ghost danger" onclick="if(confirm('Close ${t.tab}?'))act('close','${t.tab}')">Close</button></div></div>`;
   }).join("") : `<div class="empty">No agent is using your browser right now.<br><br>Agents appear here as soon as they run <code>paddock</code>.</div>`;
-  held.forEach(t => thumb(t.tab, t.last && now - t.last.at < 60));
+  live(held.map(t => t.tab));
+  for (const tab in thumbs) if (!keep.has(tab)) { URL.revokeObjectURL(thumbs[tab]); delete thumbs[tab]; }
+  if (big.tab && !keep.has(big.tab)) collapse();  // its tab closed
   $("othersBox").style.display = others.length ? "" : "none";
   $("othersSum").textContent = `Your other tabs (${others.length})`;
   $("others").innerHTML = others.map(t => `<div class="other"><b>${esc(t.tab)}</b> ${esc(t.title || "")} <span>${esc(host(t.url))}</span></div>`).join("");

@@ -889,12 +889,72 @@ def test_the_journal_is_written_to_a_daily_file(tmp_path, monkeypatch):
     assert [l["do"] for l in lines] == ["new_tab", "Page.navigate"] and lines[1]["tab"] == "t1"
 
 
+def test_a_live_view_screencasts_only_while_someone_watches():
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    live = lambda **kw: _run(d, {**meta("live", tab="t1", **kw), "person": True})[0]
+    live(watch="grid", on=True, width=480, fps=5)
+    live(watch="big", on=True, width=1024, fps=12)  # the largest size and rate any viewer asks for
+    starts = [p for m, p, _ in d.cdp.calls if m == "Page.startScreencast"]
+    assert [(p["maxWidth"], p["format"]) for p in starts] == [(480, "jpeg"), (1024, "jpeg")]
+    live(watch="big", on=True, width=1024, fps=12)  # a renewal changes nothing: no restart
+    assert len(d.cdp.sent("Page.startScreencast")) == 2
+    assert len(d.cdp.sent("Page.stopScreencast")) == 1  # Chrome keeps a running screencast's size: stopped to grow it
+    live(watch="big", on=False), live(watch="grid", on=False)
+    assert len(d.cdp.sent("Page.stopScreencast")) == 3 and d.tabs["t1"].cast is None  # shrunk back, then stopped
+    d.tabs["t1"].viewers["gone"] = (time.time() - 1, 480, 5)  # a dashboard closed without saying so
+    assert not d.tabs["t1"].watched() and not d.tabs["t1"].viewers
+
+
+def test_live_frames_reach_the_viewer_not_the_agent_and_wake_on_the_first_tab_that_repaints():
+    d = _daemon()
+
+    async def go():
+        for r in (meta("new_tab"), meta("new_tab")):
+            await d.handle(r)
+        t1, t2 = d.tabs["t1"], d.tabs["t2"]
+        for h in ("t1", "t2"):
+            await d.handle({**meta("live", tab=h, watch="v", on=True, fps=5), "person": True})
+        d._record_event("Page.screencastFrame", {"data": "QQ==", "sessionId": 1}, t1.session)
+        d._record_event("Page.screencastFrame", {"data": "Qg==", "sessionId": 1}, t2.session)
+        first = await d.handle({**meta("frame"), "after": {"t1": 0, "t2": 0}})
+        waiting = asyncio.ensure_future(d.handle({**meta("frame"), "after": {"t1": 1, "t2": 1}, "wait": 5}))
+        await asyncio.sleep(0.05)
+        started = time.monotonic()
+        d._record_event("Page.screencastFrame", {"data": "Qw==", "sessionId": 2}, t1.session)  # t2 stays still
+        second = await waiting
+        return t1, first, second, time.monotonic() - started
+
+    t1, first, second, took = asyncio.run(go())
+    assert first["frames"] == {"t1": {"n": 1, "data": "QQ=="}, "t2": {"n": 1, "data": "Qg=="}}
+    assert second["frames"] == {"t1": {"n": 2, "data": "Qw=="}} and took < 1  # not held until the still tab repaints
+    assert not any(e["method"] == "Page.screencastFrame" for e in t1.events)  # never in the agent's event buffer
+
+
+def test_live_frame_acks_are_spaced_to_cap_the_rate():
+    d = _daemon()
+
+    async def go():
+        await d.handle(meta("new_tab"))
+        await d.handle({**meta("live", tab="t1", watch="v", on=True, fps=5), "person": True})
+        t = d.tabs["t1"]
+        start = time.monotonic()
+        for n in range(3):  # a busy page: three frames at once
+            d._record_event("Page.screencastFrame", {"data": "QQ==", "sessionId": n}, t.session)
+        spacing = t.next_ack - start
+        await asyncio.sleep(0.5)
+        return spacing, len(d.cdp.sent("Page.screencastFrameAck"))
+
+    spacing, acked = asyncio.run(go())
+    assert 0.55 < spacing < 0.7 and acked == 3  # acks at 0, 0.2 and 0.4 s: the next frame may come at 0.6 s
+
+
 def test_a_paused_tab_refuses_agents_but_not_the_person():
     d = _daemon()
     _run(d, meta("new_tab"))
     assert _run(d, {**meta("pause", tab="t1"), "person": True})[0]["paused"] is True
     assert _run(d, req("t1"))[0]["error"].startswith("tab-paused:")
-    assert "data" in _run(d, {**meta("thumb", tab="t1"), "person": True})[0]
+    assert _run(d, {**meta("live", tab="t1", watch="v", on=True), "person": True})[0] == {"viewers": 1}
     _run(d, {**meta("resume", tab="t1"), "person": True})
     assert _run(d, req("t1")) == [{"result": {}}]
 
