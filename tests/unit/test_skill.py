@@ -31,5 +31,18 @@ def test_packaged_skill_frontmatter_is_valid_simple_yaml():
 
     assert metadata == {
         "name": "paddock",
-        "description": "Control a real browser via CDP: clicking, typing, navigation, logged-in sessions, JS-rendered or bot-protected pages. Not for plain HTTP fetches of public content - use curl for those.",
+        "description": "Drive the user's real Chrome, logged in as them, over CDP: click, type, navigate, read JS-rendered or logged-in pages. Many agents can use it at once. Not for plain HTTP fetches of public content - use curl for those.",
     }
+
+
+def test_every_copy_of_the_skill_is_the_same():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    packaged = (root / "src/paddock/SKILL.md").read_text(encoding="utf-8")
+    assert (root / "SKILL.md").read_text(encoding="utf-8") == packaged
+    assert (root / "skills/paddock/SKILL.md").read_text(encoding="utf-8") == packaged
+
+
+def test_the_skill_stays_short():
+    text = resources.files("paddock").joinpath("SKILL.md").read_text(encoding="utf-8")
+    assert len(text) < 5000  # loaded into every agent that uses paddock: every word costs tokens on every task

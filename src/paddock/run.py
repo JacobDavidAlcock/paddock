@@ -2,7 +2,7 @@ import os, re, sys, time
 from io import StringIO
 
 # Windows default stdout/stderr encoding is cp1252
-# which can't encode the 🐴 marker helpers prepend to tab titles (or anything
+# which can't encode many page titles (emoji, CJK, or anything
 # else outside the locale charset). Force UTF-8 so `print(page_info())` and
 # tracebacks carrying page titles don't UnicodeEncodeError on Windows. #124(4).
 for _stream in (sys.stdout, sys.stderr):
@@ -84,6 +84,7 @@ Commands:
   paddock doctor --fix-snap   print how to fix Snap Chromium blocking CDP (Linux)
   paddock mac-approve         approve Chrome's macOS remote debugging sheet
   paddock skill               print the paddock skill text
+  paddock guide [topic]       list the browser-mechanics guides, or print one
   paddock recordings          show recording status and recent sessions
   paddock recordings --latest   print the newest recording directory
   paddock recordings enable   save browser actions locally by default
@@ -104,6 +105,19 @@ USAGE = """Usage:
 def _print_owner_alias():
     if _owner_alias:
         print(f"{_cli_name()}: PD_NAME={_owner_alias} has no browser of its own; using the shared local Chrome as owner {os.environ.get('PD_OWNER') or _owner_alias!r} (no extra Allow prompt). Set PD_NAMED_LOCAL_DAEMON=1 for a separate connection.", file=sys.stderr)
+
+
+def _print_guide(args):
+    from importlib import resources
+    guides = resources.files("paddock").joinpath("guides")
+    names = sorted(p.name[:-3] for p in guides.iterdir() if p.name.endswith(".md"))
+    if not args:
+        print("guides: " + ", ".join(names) + f"\n{_cli_name()} guide <topic> prints one.")
+        return
+    topic = args[0].removesuffix(".md")
+    if topic not in names:
+        sys.exit(f"no guide {topic!r}; guides: {', '.join(names)}")
+    print(guides.joinpath(f"{topic}.md").read_text(encoding="utf-8"), end="")
 
 
 def _print_skill():
@@ -175,6 +189,9 @@ def _run(args):
             print(f"usage: {_cli_name()} skill", file=sys.stderr)
             sys.exit(2)
         _print_skill()
+        return
+    if args and args[0] == "guide":
+        _print_guide(args[1:])
         return
     if args and args[0] == "recordings":
         rest = args[1:]

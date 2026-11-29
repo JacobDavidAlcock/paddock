@@ -1,35 +1,16 @@
 # Contributing to Paddock
 
-Pull requests and improvements are welcome. Bug fixes, documentation changes,
-helper improvements, and focused domain skills are all useful.
-
-## Development
-
-From a checkout, use `./paddock` to run the current working tree without
-activating a virtual environment or depending on the globally installed command:
+Keep changes small and focused. Before sending one:
 
 ```bash
-./paddock <<'PY'
-print(page_info())
-PY
+uv run --with pytest --with mcp==2.1.1 python -m pytest tests/unit -q                     # no browser needed
+PD_TEST_CHROME=/path/to/chrome uv run --with pytest python -m pytest tests/integration -q  # a real headless Chrome
+PD_TEST_CHROME=/path/to/chrome uv run python bench/parallel.py --agents 8 --identity subagent
 ```
 
-Agent-facing documentation should use `paddock`. The `./paddock`
-launcher is only for testing a local checkout.
+The parallel benchmark must stay at 0 errors. `tests/unit/test_privacy.py` must pass: Paddock never sends
+anything off the machine, so no telemetry, update checks or cloud calls, including in code cherry-picked from upstream
+browser-harness (`git remote add upstream https://github.com/browser-use/browser-harness`).
 
-## Domain skills
-
-Domain skills teach the agent selectors, flows, and edge cases it would otherwise
-have to rediscover. Set `PD_DOMAIN_SKILLS=1` to enable them from the agent
-workspace.
-
-- Let the harness write skills while it works. Agent-generated skills reflect
-  what actually works in the browser; do not hand-author them.
-- Copy the generated `domain-skills/<site>/` folder into this repository's
-  [`agent-workspace/domain-skills/`](agent-workspace/domain-skills/) examples.
-- Keep contributions small and focused.
-- Browse existing examples such as `github/`, `linkedin/`, and `amazon/` to see
-  the expected shape.
-
-If you are not sure where to start, open an issue and we will point you toward a
-useful contribution.
+From a checkout, `./paddock` runs the working tree without installing it. Agent-facing docs use `paddock`.
+After changing `src/paddock/`, `./paddock --reload` so the next call starts a daemon with the new code.

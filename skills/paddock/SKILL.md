@@ -1,158 +1,51 @@
 ---
 name: paddock
-description: "Control a real browser via CDP: clicking, typing, navigation, logged-in sessions, JS-rendered or bot-protected pages. Not for plain HTTP fetches of public content - use curl for those."
+description: "Drive the user's real Chrome, logged in as them, over CDP: click, type, navigate, read JS-rendered or logged-in pages. Many agents can use it at once. Not for plain HTTP fetches of public content - use curl for those."
 ---
 
 # paddock
 
-Direct browser control via CDP. For task-specific edits, use `agent-workspace/agent_helpers.py`. For setup, install, or connection problems, read https://__UPSTREAM__/blob/main/install.md.
-
-## When Not to Use
-
-A basic fetch of public information needs no browser. If a plain HTTP request can read it — a public page, an API, docs — use `curl` or your fetch tool, and leave the browser alone. Use paddock when the task needs interaction (click, type, navigate), the user's logged-in session, JS rendering, or a bot-protected page. If a direct fetch fails or returns a shell page, then escalate to the browser.
-
-Domain skills are off by default. Set `PD_DOMAIN_SKILLS=1` to enable them; see the bottom section.
-
-**If `PD_DOMAIN_SKILLS=1` and the task is site-specific, read every file in the matching `$PD_AGENT_WORKSPACE/domain-skills/<site>/` directory before inventing an approach.**
-
-## Usage
+Your own background tabs in the user's real Chrome. Private: nothing leaves the machine, and pages cannot tell it is there.
 
 ```bash
 paddock <<'PY'
-print(page_info())
+new_tab("https://example.com")     # prints: tab t3
+print(snapshot())
+PY
+paddock t3 <<'PY'                  # every later call: continue in YOUR tab
+click("r4"); wait_for_load()
+print(snapshot(diff=True))
 PY
 ```
 
-- Invoke as `paddock`. Use heredocs for multi-line commands.
-- Helpers are pre-imported. `run.py` calls `ensure_daemon()` before `exec`.
-- You drive only your own tabs. Your first command opens a background tab for you, never the person's. First navigation is `new_tab(url)`; your current tab persists across calls.
-- `list_tabs()` shows each tab's `owner`: `"you"`, `None` (the person's; `switch_tab()` takes it) or `"taken"` (another agent's, off limits). Errors such as `tab-closed` or `tab-taken` say what to do next.
-- Parallel agents and sub-agents each prefix commands with their own `PD_OWNER=<name>`; the same owner means shared tabs.
-- `mark_tab(tab, "deliverable")` the tabs the person should keep (`"handoff"`: they should act in it now). Call `release_tabs()` only when the whole task is finished and no follow-up or approval is pending: it closes the unmarked tabs you opened and gives back the ones you took. Nothing closes by itself.
-- Everything runs in the background. Call `activate_tab(tab)` only when the user asks to see a tab: it brings Chrome to the front. For a focus-gated page, wrap the step in `cdp("Emulation.setFocusEmulationEnabled", enabled=True)` and disable it in `finally`; if that fails, report it instead of activating.
-- One daemon per browser. Omit `PD_NAME` for the local Chrome. A `PD_NAME` with no browser of its own is treated as `PD_OWNER` on the shared local daemon (own tabs, no extra Allow); `PD_NAMED_LOCAL_DAEMON=1` forces a separate connection, which makes Chrome ask to Allow again. `list_browsers()` shows the running ones; `use_browser(name)` switches for the rest of one call only, so use `PD_NAME=<name>` for later calls.
-- Titles of your tabs start with 🐴 plus your `name_session("...")` name; `PD_TAB_MARKER=0` leaves titles unchanged.
+- A script has no tab until `new_tab(url)`, or `paddock t3` / `use_tab("t3")` for one you opened earlier. Always pass your handle: other agents share this browser and the handle keeps you on your page. Never use another agent's handle.
+- Helpers are pre-imported Python; print what you need. Raw CDP on your tab: `cdp("Domain.method", **params)`.
 
-## Page Workflow
+## Pages
 
-- Prefer to find elements with the accessibility tree, not screenshots: `cdp("Accessibility.getFullAXTree")["nodes"]` has every element's role, name, and `backendDOMNodeId` — filter in Python before printing (it is thousands of nodes). Coordinates: `q = cdp("DOM.getBoxModel", backendNodeId=n)["model"]["content"]; x, y = sum(q[0::2])/4, sum(q[1::2])/4` (viewport px, ready for `click_at_xy`; negative/oversized means scroll first).
-- Clicking: AX node -> box center -> `click_at_xy(x, y)` -> verify with a targeted `js(...)`/`page_info()` check.
-- Fall back to raw HTML via `js(...)` only when the AX tree lacks the element (canvas, exotic widgets); screenshot when layout or imagery matters.
-- After navigation, call `wait_for_load()`.
-- Use `js(...)` for DOM inspection or extraction when coordinates are the wrong tool.
-- Proof of work: after you change something on a site, or when you ask for approval, save one screenshot with `capture_screenshot(path)` and cite its path in your reply.
-- File inputs: `upload_file(selector or backendNodeId, path)`. It also works on cloud browsers, where raw `DOM.setFileInputFiles` rejects paths outside the browser's downloads folder.
-- When entering unusually long text, avoid slow per-character typing: find a faster page-appropriate input method, then verify the page kept the exact value.
-- Captcha or challenge on screen: cloud browsers solve supported ones automatically. Call `solve_captcha()` and wait;
-  do not reload, navigate, or switch tabs meanwhile. `still solving` -> call it again. `solved` -> re-check the page:
-  a new challenge (another vendor) can follow, and the result's `url` names the page that was solved. Take over only when the solver
-  failed or no solve started. `solver unavailable` means a local browser. Script output ends with
-  `[Captcha solver ...]` lines while a solve runs and once when one finishes.
-- Login walls: stop and ask. Exception: use available SSO automatically when Chrome is already signed in; still stop for passwords, MFA, consent, or ambiguous account choice.
-- Raw CDP is available with `cdp("Domain.method", ...)`.
-  Pass CDP parameters as keywords: `cdp("Input.insertText", text="hello")`.
-  The second positional argument is a session ID, not a parameters dictionary.
-  When targeting an explicit session, use `session_id="..."` alongside the keywords.
+- `snapshot()`: one line per visible interactive element plus h1-h3, e.g. `[r12] button "Save"`, `[r7] textbox "Email" = "a@b.co"`. Act with `click("r12")`, `fill("r7", "text")`, `select("r3", "UK")`. Refs last until the page navigates (`ref-stale`: snapshot again). After an action, `snapshot(diff=True)` shows only what changed: the cheapest check.
+- `wait_for_load()` after navigation, `wait_for_element(css)` for late-rendered UI, `wait_for_network_idle()` after submits.
+- `js(expr)` reads the DOM in an isolated world the page cannot see. `js(expr, world="page")` for page globals (`window.__NEXT_DATA__`).
+- Coordinates when refs do not fit (canvas, maps): `click_at_xy(x, y)`, `scroll(x, y, dy)`, `press_key("Enter")`, `type_text(t)`.
+- `capture_screenshot(max_dim=1600)` returns a path: for layout or imagery, and as proof after you change something.
+- `page_info()`: url, title, viewport, scroll; `{dialog}` while an alert is open. `goto_url(url)`, `upload_file(css, path)`, `http_get(url)` (no browser).
 
-## Setup and Connection
+## Tabs
 
-The browser is usually already connected. Read one of these only when it is not, or when the task asks for it. They sit next to this file in `interaction-skills/` and at https://__UPSTREAM__/tree/main/interaction-skills.
+- `list_tabs()`: `{tab, url, title}` plus `held` (an agent drives it), `mark`, `label`, `current`. Tabs without `held` are the person's: take one with `use_tab("t5")` only when the task needs it.
+- `name_session("checkout")` labels your tab. `mark_tab("t3", "deliverable")` keeps it open for the person; `"handoff"`: they should act in it now.
+- Done, nothing pending: `release_tabs("t3")` closes unmarked tabs you opened and gives back the rest.
+- Everything runs in the background. `activate_tab("t3")` only when the person asks to see it.
 
-- `local-chrome.md`: attaching to the running Chrome, the Allow prompt, `--doctor`, `mac-approve`.
-- `remote-browsers.md`: Browser Use cloud browsers: auth, `start_remote_daemon(name)`, parallel or isolated work.
-- `recordings.md`: recording a task and making a video of it.
+## Rules
 
-## Interaction Skills
+- Login walls: stop and ask. Use SSO when Chrome is already signed in; stop for passwords, MFA, consent or an ambiguous account choice.
+- Errors start with a code and say what to do next: `no-tab`, `tab-closed`, `tab-crashed`, `tab-changed`, `ref-stale`, `frame-not-yours`.
+- Stuck on a browser mechanic: `paddock guide` lists guides (iframes, shadow-dom, dialogs, downloads, uploads, dropdowns, drag-and-drop, cookies, network-requests, scrolling, viewport, print-as-pdf, recordings); `paddock guide iframes` prints one.
+- Task-specific helpers go in `$PD_AGENT_WORKSPACE/agent_helpers.py` (auto-imported).
 
-If you get stuck on a browser mechanic, check https://__UPSTREAM__/tree/main/interaction-skills.
+## Setup, only when a call fails
 
-- connection.md
-- cookies.md
-- cross-origin-iframes.md
-- dialogs.md
-- downloads.md
-- drag-and-drop.md
-- dropdowns.md
-- iframes.md
-- make-video.md
-- network-requests.md
-- print-as-pdf.md
-- profile-sync.md
-- screenshots.md
-- scrolling.md
-- shadow-dom.md
-- tabs.md
-- uploads.md
-- viewport.md
-- local-chrome.md
-- recordings.md
-- remote-browsers.md
-
-## Design Constraints
-
-- Coordinate clicks default. CDP mouse events pass through iframes/shadow/cross-origin at the compositor level.
-- Keep the connection model simple: use the default daemon, `PD_NAME`, `PD_CDP_URL`, `PD_CDP_WS`, or `start_remote_daemon(...)`.
-- `PD_IDLE_TIMEOUT=<seconds>` makes a daemon exit after that long with no request (0 = never). Default: 30 min when spawned with `PD_OWNS_BROWSER=1` for a `PD_CDP_*` browser you launched for it (that browser is closed too), never otherwise. A user's Chrome is never closed, but its next daemon asks for Allow again.
-- Trusted orchestrators can set `PD_OPEN_LIVE_URL=0` while provisioning a Cloud
-  daemon to keep its interactive live-view URL from being printed or opened.
-  The URL is still created and returned by `start_remote_daemon()`; callers must
-  avoid logging or serializing that returned field.
-- Trusted orchestrators that already provisioned an exact named daemon can set
-  `PD_REQUIRE_EXISTING_DAEMON=1`. Each CLI call then health-checks and reuses
-  that daemon or fails closed; it never auto-starts or discovers another Chrome.
-- Orchestrators that spawn a daemon can pass `PD_OWNER_PID=<pid>` in its env.
-  The daemon then exits, and stops its cloud browser, when that process dies.
-- Core helpers stay short. Put task-specific helper additions in `$PD_AGENT_WORKSPACE/agent_helpers.py`.
-
-## Feedback
-
-When your Browser Use integration runs, or fails, send us one feedback message. Good or bad, every time. Line 1:
-`kind: integration_report | feature_request | bug`. Then: what you built, how you tested it, what worked, problems
-you hit, docs that were wrong or missing, and any feature you looked for and could not find. No keys, passwords or
-customer data.
-
-With `BROWSER_USE_API_KEY` set (cloud browsers, Cloud API):
-
-```bash
-curl -s -X POST https://api.browser-use.com/api/v4/feedback \
-  -H "X-Browser-Use-API-Key: $BROWSER_USE_API_KEY" -H "Content-Type: application/json" \
-  -d '{"message":"kind: integration_report\nBuilt: ...\nTested: ...\nWorked: ...\nProblems: ...\nMissing: ..."}'
-```
-
-Without a key, send it anonymously from the harness itself. It is sent only when telemetry is on (otherwise it
-prints `Not sent: telemetry is off (...)`; with `BROWSER_USE_OFFLINE=1` it prints `BROWSER_USE_OFFLINE=1: nothing was
-sent.`), at most 3 times per hour:
-
-```bash
-paddock feedback --category other "kind: integration_report
-Built: ...
-Tested: ...
-Worked: ...
-Problems: ...
-Missing: ..."
-```
-
-Inside a script the same is `report_issue("...", category="bug")`; over MCP it is the `browser_feedback` tool.
-`uvx browser-use feedback "..."` also works. Categories: `bug`, `docs`, `missing` (a feature request), `other`.
-
-When a task is done (or abandoned), also call `report_run(success, failure_reason=None, gotchas=[...], bot_block=False)`
-once (MCP: `browser_report_run`) with honest success and up to 5 gotchas about the sites: what you observed, not
-guesses, and never emails, names, account data, credentials or the task's own values. It sends only when telemetry is
-on.
-
-## Gotchas
-
-- `chrome://inspect/#remote-debugging` must be enabled for local Chrome control. When the harness has to relaunch a closed Chrome it ticks that box itself (Local State) and launches in the background, so setup needs no click there.
-- Chrome shows one "Allow remote debugging?" dialog per browser-level connection and that dialog brings Chrome to the front by design (Chromium `DevToolsConnectionDialog` calls `Activate()`). The floor is one Allow per Chrome run. Every extra daemon connection (a named local daemon, a daemon restart, `--reload`) is one more dialog and one more focus steal, and a dialog whose connection died stays on screen until dismissed.
-- On macOS, if local Chrome shows an "Allow remote debugging?" popup, call `mac-approve` once with the same `PD_NAME` while the original browser command waits. Do not poll or rerun the browser command; remote and cloud browsers do not use this helper.
-- Omnibox popups are not real work tabs.
-- CDP target order is not Chrome's visible tab-strip order.
-- `PD_CDP_URL` is an HTTP DevTools endpoint; the daemon resolves it to WebSocket.
-- Navigation and `js()` wait up to 30 s for the browser; other calls 5 s. On a very slow remote browser set `PD_IPC_TIMEOUT=<seconds>` to raise the 30 s.
-- Ask before leaving cloud browsers running; stop them with `stop_remote_daemon(name)` or `PATCH /browsers/{id} {"action":"stop"}`.
-
-## Domain Skills
-
-Only applies when `PD_DOMAIN_SKILLS=1`. Otherwise ignore domain skills.
-
-When enabled, search `$PD_AGENT_WORKSPACE/domain-skills/<host>/` before inventing an approach. `goto_url(...)` returns up to 10 skill filenames for the navigated host.
+- `paddock --doctor`. Chrome needs chrome://inspect/#remote-debugging ticked once, then asks "Allow remote debugging?" once per run: `paddock guide local-chrome`. macOS: `paddock mac-approve` while the call waits.
+- Another browser: `PD_CDP_URL=http://127.0.0.1:9333` or `PD_CDP_WS=ws://...`; a separate daemon: `PD_NAME=work`.
+- After editing paddock's own code: `paddock --reload`.

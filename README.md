@@ -1,136 +1,86 @@
-<img src="https://raw.githubusercontent.com/browser-use/media/main/paddock/banner-ink.svg" alt="Paddock" width="100%" />
-
-> [!NOTE]
-> **Paddock is now the engine inside [Browser Use](https://github.com/browser-use/browser-use).** Use the `browser-use` CLI: same helpers and daemon, plus `browser-use login`, an MCP server (`browser-use --cli-mcp`) and `browser-use skill install`.
->
-> ```bash
-> uv tool install browser-use
-> browser-use <<'PY'
-> new_tab("https://example.com")
-> print(page_info())
-> PY
-> ```
->
-> The `paddock` command keeps working. Domain skills and interaction skills stay in this repo.
-
 # Paddock ♞
 
-Paddock lets Claude Code, Codex or Cursor use your real Chrome browser: open pages, click, type, read and download, logged in as you. Paste one prompt into your coding agent to set it up. It talks to Chrome over the DevTools Protocol (CDP), and the agent writes any missing helper as it works, so the harness gets better with each task. Open source, MIT licensed.
+Let Claude Code, Codex or Cursor drive **your real Chrome**, logged in as you, with **many agents at once**,
+**nothing sent anywhere**, and **nothing a page can notice**.
 
-Try paddock in [Browser Use Cloud](https://cloud.browser-use.com/v4?utm_campaign=paddock-use-in-cloud&utm_source=github) or paste the setup prompt into your coding agent.
+Paddock is a fork of [browser-harness](https://github.com/browser-use/browser-harness) (MIT) by Browser Use,
+rebuilt for parallel agents and privacy. It is independent and not affiliated with Browser Use.
 
-```
-  ● agent: wants to upload a file
-  │
-  ● agent-workspace/agent_helpers.py → helper missing
-  │
-  ● agent writes it                         agent_helpers.py
-  │                                                       + custom helper
-  ✓ file uploaded
-```
-
-**You will never use the browser again.**
-
-## See it work
-
-**Task:** "Open my X profile, find my latest 20 video posts, and download them."
-
-[![Download my latest 20 X videos](docs/download-latest-20-x-videos.gif)](https://browser-use.com/showcase/videos/download-latest-20-x-videos.mp4)
-
-## Setup prompt
-
-Paste into Claude Code or Codex (Cursor: use the [MCP config](#cursor) below):
-
-```text
-Install browser-use with `uv tool install browser-use`, run `browser-use skill install` to register the skill, and connect it to my browser. If setup or connection fails, run `browser-use --doctor` and follow its output and the error message.
+```bash
+paddock <<'PY'
+new_tab("https://news.ycombinator.com")   # prints: tab t3
+print(snapshot())                          # [r1] link "Hacker News" ...
+PY
+paddock t3 <<'PY'                          # the next call continues in the same tab
+click("r1"); wait_for_load()
+print(snapshot(diff=True))
+PY
 ```
 
-The agent will open `chrome://inspect/#remote-debugging`. On first setup, tick
-the checkbox so the agent can connect to your browser:
+## What's different from browser-harness
 
-<img src="docs/setup-remote-debugging.png" alt="Remote debugging setup" width="520" style="border-radius: 12px;" />
+| | browser-harness | Paddock |
+|---|---|---|
+| Parallel agents | Agents are told apart by `BH_OWNER`, else the host's session id. Claude Code sub-agents share their parent's id, so they drive one "current tab" and collide | Every script names its tab (`paddock t3`). Nothing depends on agent identity, so sub-agents need no setup |
+| Telemetry | On by default (PostHog), plus feedback/run reports | None. A test fails if any code can reach a non-local host |
+| Network calls | PyPI update checks, Browser Use Cloud (auth, remote browsers, captcha solver, cookie sync) | Only the browser's own traffic, plus `http_get` when you call it |
+| Page footprint | Rewrites every tab title (🐴), enables `Runtime` on every tab, runs `js()` in the page's own world | No title edits, no `Runtime.enable`, harness JS in an isolated world the page cannot see |
+| Reading a page | Filter `Accessibility.getFullAXTree` in code, then compute box centres | `snapshot()` → `[r12] button "Save"`, then `click("r12")` / `fill(...)` / `select(...)` |
+| Skill file | 11.2 KB | 3.6 KB |
+
+## Benchmarks
+
+Measured on this repo's `bench/` scripts against headless Chromium on a 2-core Linux box (see `bench/`).
+Each call is a separate CLI process, as in real agent use.
+
+**Parallel agents** (`bench/parallel.py`: each agent opens its page, then types, clicks and reads back a value unique
+to it; a call fails if it errors or sees another agent's page or value):
+
+| Agents | Identity | browser-harness errors | Paddock errors | browser-harness p50/call | Paddock p50/call |
+|---|---|---|---|---|---|
+| 8 | Claude Code sub-agents (shared session id) | **87.5%** | **0%** | 1.37 s | 0.51 s |
+| 8 | none (plain shell) | **88.9%** | **0%** | 1.62 s | 0.51 s |
+| 8 | each sets its own owner (upstream's best case) | 0% | 0% | 1.00 s | 0.51 s |
+| 16 | upstream best case vs Paddock with no identity | 0% | 0% | 2.22 s | 0.98 s |
+| 1 | | 0% | 0% | 0.21 s | 0.11 s |
+
+**Tokens to read a page and click one element** (`bench/tokens.py`: upstream's documented accessibility-tree workflow
+vs `snapshot()` + `click(ref)`, code written plus output read):
+
+| Page | browser-harness | Paddock | Saved |
+|---|---|---|---|
+| Wikipedia article | ~10,900 tokens | ~2,200 tokens | 80% (snapshot caps at 300 lines; `snapshot(limit=...)` for more) |
+| GitHub sign-in | ~200 tokens | ~100 tokens | 51% |
+
+## Install
+
+```bash
+uv tool install --python 3.12 --force -e /path/to/paddock
+paddock skill > ~/.claude/skills/paddock/SKILL.md     # Claude Code; see install.md for Codex and MCP clients
+```
+
+Chrome needs `chrome://inspect/#remote-debugging` ticked once, then asks "Allow remote debugging?" once per run.
+Full setup and troubleshooting: [install.md](install.md). MCP server: [docs/MCP.md](docs/MCP.md).
 
 ## How it works
 
-- [`install.md`](install.md) connects the agent to your browser.
-- [`SKILL.md`](SKILL.md) teaches it the browser workflow.
-- [`src/paddock/`](src/paddock/) stays protected while the agent writes reusable helpers in its local workspace.
+- `paddock` reads a Python script on stdin and runs it with the helpers pre-imported ([SKILL.md](SKILL.md)).
+- A daemon holds **one** CDP connection to Chrome, found through its `DevToolsActivePort` file, and hands out tabs
+  as handles (`t1`, `t2`, ...), each with its own session, events and dialog state. Handles survive daemon restarts.
+- Fresh tab sessions enable only `Page`, `Network` and auto-attach. `js()` and `snapshot()` run in an isolated world;
+  refs live there, out of the page's reach.
+- Read-only calls are retried when a navigation swaps the document under them; a lost isolated world is recreated.
+- Agents add task-specific helpers to `~/.config/paddock/agent-workspace/agent_helpers.py`; the core stays untouched.
+- Guides for browser mechanics (iframes, shadow DOM, dialogs, downloads, ...): `paddock guide`.
 
-## Compared with other browser tools
+## Privacy
 
-| | Works with | Browser it drives | What you approve in your own Chrome |
-|---|---|---|---|
-| **Paddock** | Claude Code, Codex, Cursor, any MCP client via `paddock-mcp` | Your running Chrome, logged in as you | Whole browser: on Chrome 144+, tick remote debugging in `chrome://inspect`, then click Allow |
-| **Playwright MCP** | Any MCP client (Claude Code, Codex, Cursor, Copilot and more) | Its own browser profile by default. Your Chrome with `--extension` (Playwright Extension) or `--cdp-endpoint` | Chosen tabs (one tab group per client) via the extension, approval skippable with a token; or whole browser via `--cdp-endpoint` |
-| **Playwright CLI** | Claude Code, GitHub Copilot and other agents that run shell commands | Its own browser by default. Your Chrome with `attach --extension=chrome` or `attach --cdp=chrome` | Chosen tab via the Playwright Extension, or whole browser via `--cdp` |
-| **Chrome DevTools MCP** | Any MCP client (Claude Code, Cursor, Copilot, Antigravity and more), plus a CLI | A new Chrome with a dedicated profile by default. Your Chrome 144+ with `--autoConnect` | Whole browser: the same Chrome 144+ toggle and Allow dialog; the server sees every open window of that profile |
-| **agent-browser** | Claude Code, Codex, Cursor, Gemini CLI, Copilot and more, as a CLI with a skill, plus an MCP server | Its own Chrome for Testing by default. A copy of your Chrome profile with `--profile`. Your running Chrome with `--auto-connect` or `--cdp` | Whole browser via `--auto-connect` or `--cdp`: the same Chrome 144+ toggle and Allow dialog |
-| **Claude in Chrome** | Claude Code (CLI or VS Code) with the Claude extension, signed in with a direct Anthropic plan (Pro, Max, Team, Enterprise), not an API key | Your Chrome, Edge or other Chromium browser, logged in as you | Per site: allow sites in the extension, or per action in Claude Code (auto mode can skip the per-site check). Claude works in a tab group it opens |
-| **ChatGPT Browser and browser extension** | Codex and ChatGPT chats in the ChatGPT desktop app, not Codex CLI or the Codex IDE extension | Browser: a separate profile. Extension: your Chrome, Edge, Brave, Opera or Vivaldi profile | Per site: asks before each new website (allow once, for this site, or for all sites) |
+Paddock makes no network requests of its own: no telemetry, update checks, crash reports or cloud services.
+`tests/unit/test_privacy.py` enforces this. Pages see your Chrome as it is: Paddock adds no headers, changes no
+titles, enables no `Runtime` domain and keeps its JavaScript in an isolated world
+(`tests/integration/test_snapshot.py::test_the_page_sees_no_harness` checks this with a page-side detector).
+It cannot hide who you are from a site, because it drives your own logged-in profile.
 
-Matched eval by Browser Use on 100 of the 200 public [BU Bench V2.1](https://github.com/browser-use/benchmark) tasks (bu2-001 to bu2-100; 101-200 not run). Measured 2026-10-14.
+## License
 
-- Same agent for every tool: Codex CLI 0.144.6, GPT-6 Luna, medium reasoning, web search off. Same frozen judge.
-- Paddock was given to the agent as its CLI and SKILL.md, not `paddock-mcp`. Playwright MCP and Chrome DevTools MCP ran as MCP servers with default settings. agent-browser ran as its CLI and skill.
-- Every tool drove the same fresh Browser Use cloud browser over CDP. This does not measure each tool's default or local-Chrome mode.
-- One run per task. Agent failures were never retried. Runner, browser and judge failures were rerun once (Paddock 3 tasks, Playwright MCP 4, Chrome DevTools MCP 6, agent-browser 0).
-
-| Tool | Mean rubric score 0-100 (95% CI) | Fully solved | Median input tokens per task | Median model cost per task (GPT-6 Luna list price) | Median agent time per task |
-|---|---|---|---|---|---|
-| Paddock a6426f84 (main) | 60.4 (55.2-65.4) | 11% | 2.1M | $0.042 | 9.0 min |
-| Playwright MCP 0.0.83 | 60.0 (55.1-65.0) | 11% | 4.4M | $0.066 | 8.3 min |
-| Chrome DevTools MCP 1.10.1 | 61.0 (55.8-65.9) | 11% | 6.7M | $0.097 | 8.7 min |
-| agent-browser 0.39.1 | 56.3 (51.1-61.5) | 9% | 3.3M | $0.056 | 11.2 min |
-
-No tool wins on score: every paired difference against Paddock has a 95% CI that includes zero (other tool minus Paddock: agent-browser -4.0, CI -10.0 to +1.8; Playwright MCP -0.4, -6.6 to +5.7; Chrome DevTools MCP +0.6, -5.6 to +6.6).
-
-Paddock had the lowest median input tokens (2.1M vs 3.3-6.7M) and the lowest median model cost ($0.042 vs $0.056-0.097). Model cost excludes browser, proxy and judge. It was slower than Playwright MCP and Chrome DevTools MCP (median 9.0 vs 8.3 and 8.7 min) and faster than agent-browser (11.2 min). These are medians, with no confidence intervals.
-
-A first agent-browser run was discarded: a setup bug on our side let it launch its own local browser instead of the shared cloud browser. The row shows the corrected rerun.
-
-Measured with Codex only. Claude Code, Cursor, Playwright CLI and Claude in Chrome were not measured. Method and per-task scores: [coding-agent-browser-tools.json](https://browser-use.com/benchmarks/coding-agent-browser-tools.json).
-
-### When to use something else
-
-- **Playwright** (Test, MCP or CLI): isolated, repeatable CI tests of your own app, in a clean browser with no personal logins.
-- **Chrome DevTools MCP**: performance traces and DevTools debugging (network, console, source-mapped stack traces).
-- **Claude in Chrome**: you only use Claude and have a Pro, Max, Team or Enterprise plan.
-- **Cursor's built-in Browser**: the agent doesn't need your logged-in Chrome. It runs in its own per-workspace profile.
-
-OpenAI's Codex labels its browser feature "Browser use" in its settings. It is separate from Browser Use, the company behind this repo.
-
-## Scale with Browser Use Cloud
-
-Use your local browser for logged-in, personal work. When you want many browsers in parallel, with live previews, proxies, stealth, CAPTCHA solving, and more, scale with [Browser Use Cloud](https://cloud.browser-use.com/new-api-key).
-
-## MCP server
-
-`browser-use --cli-mcp` exposes the browser control helpers as MCP tools over
-stdio, so any MCP client (Claude Code, Devin, Cursor, etc.) can drive the
-browser without writing a second CDP layer. The older `paddock-mcp`
-keeps working; see [docs/MCP.md](docs/MCP.md).
-
-### Cursor
-
-Add this to `.cursor/mcp.json` in your project, or to `~/.cursor/mcp.json` for
-every project. It needs [uv](https://docs.astral.sh/uv/).
-
-```json
-{
-  "mcpServers": {
-    "browser-use": {
-      "type": "stdio",
-      "command": "uvx",
-      "args": ["browser-use", "--cli-mcp"]
-    }
-  }
-}
-```
-
-## Contributing
-
-Bug fixes, documentation improvements, and agent-generated domain skills are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
----
-
-[The Bitter Lesson of Agent Harnesses](https://browser-use.com/posts/bitter-lesson-agent-harnesses) · [Web Agents That Actually Learn](https://browser-use.com/posts/web-agents-that-actually-learn)
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

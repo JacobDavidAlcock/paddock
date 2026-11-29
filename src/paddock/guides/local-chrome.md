@@ -4,18 +4,17 @@ The default daemon holds the one browser connection, so Chrome asks to Allow
 once per Chrome run. It keeps many tabs and many agents at once; paddock
 has no per-site, screenshot, or result-count limit that requires a new daemon.
 
-Agents running at the same time share it safely: each owner (`PD_OWNER`, else
-the agent's session id) has its own tabs, current tab, events and dialogs, and a
-command on another owner's tab fails with `tab-taken`. Sub-agents need their own
-`PD_OWNER`, since they inherit their parent's session id. Do not create another
-local daemon for isolation: it adds another Allow prompt and isolates nothing more.
+Agents running at the same time share it safely: every script names its tab
+(`paddock t3`, `use_tab("t3")`), and each tab has its own session, events and
+dialogs. Nothing depends on the agent's identity, so sub-agents that inherit
+their parent's session id need no setup. Do not create another local daemon for
+isolation: it adds another Allow prompt and isolates nothing more.
 
 Timers, in seconds, set in the daemon's environment:
 
-- `PD_OWNER_IDLE` (1800): after this long without a command, an agent's tabs other than its current one are given back (left open; unmarked ones get a clean title), and its current tab can be taken by another agent.
-- `PD_OWNER_FORGET` (86400): after this long idle, the agent's current tab is given back too (detached, clean title, left open).
-- `PD_CLOSE_IDLE_TABS=1`: also close the unmarked tabs the idle agent opened itself. Off by default.
-- `PD_IDLE_EXIT` (1800): an unused named local daemon exits. A `PD_CDP_URL`/`PD_CDP_WS` daemon exits on idle only when this is set for it. The default local daemon, Cloud daemons, and daemons used with `PD_REQUIRE_EXISTING_DAEMON=1` never exit on idle.
+- `PD_TAB_IDLE` (1800): a tab nobody drove for this long is detached (it stays open and keeps its handle; the next command re-attaches it).
+- `PD_CLOSE_IDLE_TABS=1`: also close idle unmarked tabs that agents opened. Off by default.
+- `PD_IDLE_EXIT` (1800): an unused named local daemon exits. A `PD_CDP_URL`/`PD_CDP_WS` daemon exits on idle only when this is set for it. The default local daemon and daemons used with `PD_REQUIRE_EXISTING_DAEMON=1` never exit on idle.
 
 A command timeout, truncated output, site change, closed tab, or new task is not
 a reason to restart the daemon. Updating paddock does not restart it
@@ -51,7 +50,7 @@ when the helper returns `ready`; do not rerun it. If the helper reports
 paddock (for example Terminal or iTerm) access in System
 Settings > Privacy & Security > Accessibility, then call `mac-approve` once
 again. This is only for local Chrome; do not call it for `PD_CDP_URL`,
-`PD_CDP_WS`, or Browser Use Cloud.
+or `PD_CDP_WS`.
 
 When the shell tool can yield a still-running process, use a short 3-5 second
 initial yield for the first local command, not a 30-second wait. If the command

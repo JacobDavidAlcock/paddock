@@ -43,7 +43,7 @@ py-modules = ["mcp_server"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-paddock = ["SKILL.md", "video-template.html"]
+paddock = ["SKILL.md", "video-template.html", "guides/*.md"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

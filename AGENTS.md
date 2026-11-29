@@ -1,4 +1,5 @@
-paddock is a thin layer that connects agents to browsers via an editable CDP harness.
+paddock is a thin, private layer that lets many agents drive the user's real Chrome over CDP at once.
+A fork of browser-harness (MIT): no telemetry, no cloud, no page footprint, tabs addressed by handle.
 
 # Code priorities
 - Clarity
@@ -8,8 +9,8 @@ paddock is a thin layer that connects agents to browsers via an editable CDP har
 
 # Overview
 Core code lives in `src/paddock/`:
-- `admin.py` — daemon lifecycle, diagnostics, updates, profile management
-- `daemon.py` — the long-lived middleman process between the browser and the agent
+- `admin.py` — daemon lifecycle, browser discovery and launch, diagnostics
+- `daemon.py` — the long-lived middleman process between the browser and the agents: one CDP connection, tabs by handle (t1, t2, ...)
 - `helpers.py` — CDP wrapper and core browser primitives auto-imported into the scripts the CLI reads from stdin
 - `run.py` — the `paddock` CLI
 
@@ -18,9 +19,9 @@ Core code lives in `src/paddock/`:
 
 An agent operating the harness only edits inside `agent-workspace/`:
 - `agent_helpers.py` — task-specific browser helpers the agent adds
-- `domain-skills/` — skills the agent writes and reads
+- `domain-skills/` — site notes the agent writes and reads (off unless `PD_DOMAIN_SKILLS=1`)
 
-Package/CLI name = `paddock`. Skill identity (`name` + trigger) = `browser-use` (do not rename).
+Package, CLI and skill name = `paddock`. Guides for browser mechanics live in `src/paddock/guides/` (`paddock guide <topic>`).
 
 # Commands
 
@@ -32,7 +33,7 @@ From a **git checkout** (no global install required for local testing):
 
 # smoke — CDP attach + page_info (Chrome remote debugging must be allowed)
 ./paddock <<'PY'
-print(page_info())
+print(new_tab('about:blank'))
 PY
 
 # unit tests (no live browser)
@@ -46,11 +47,17 @@ Notes:
 - `./paddock` = local tree launcher. Agents/docs outside this repo use the installed `paddock` command.
 - Integration tests under `tests/integration/` may need a live browser/CDP — prefer unit + doctor for routine PR gates.
 - First-time install / blocked Chrome: follow `install.md` (`chrome://inspect/#remote-debugging`).
+- Integration tests: `PD_TEST_CHROME=/path/to/chrome uv run --with pytest python -m pytest tests/integration -q`.
+
+# Invariants
+- Nothing leaves the machine except the browser's own traffic (`tests/unit/test_privacy.py`).
+- Nothing the page can observe: no title edits, no `Runtime.enable`, harness JS in an isolated world, no extra headers
+  (`tests/integration/test_snapshot.py::test_the_page_sees_no_harness`).
+- A script drives only the tab it names; `bench/parallel.py --identity subagent` stays at 0 errors.
 
 # Security
-- Do not commit secrets, Browser Use Cloud tokens, or session cookies.
+- Do not commit secrets or session cookies.
 - Prefer the smallest change that fixes the bug; do not expand CDP surface without need.
 
 # Contributing
-Consider what is really needed. Prefer the smallest diff that fixes the bug.
-Domain skills under `agent-workspace/domain-skills/` are agent-generated when possible — hand-author only when necessary.
+Consider what is really needed. Prefer the smallest diff that fixes the bug. See CONTRIBUTING.md for the test and benchmark gates.
