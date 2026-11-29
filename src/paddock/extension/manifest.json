@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Paddock",
+  "version": "0.1.0",
+  "description": "Groups the tabs your agents drive, shows when one is waiting for you, and lets you answer it. Talks only to the local paddock daemon.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAz2OJ3X6jIEYm/XpV8oQTXEwcchkMAfPTyMVX/mFLzqRVde+Xd/2VKxYrsWhtGkTzwHNM/x8dkvo3UPuQPzTj6oIL66fJvC6ZmaD1kyAYQmQ11OTP+O89QVGL8RxSEInat0Ffuw5KaAnBJX5IM7iYH+WQsdcF5YJ6xdH4qyT0BmSyMK70Q69L4J6soLwiirzqR4ghgaQQBWt2DSVV4GKtHqlG/9nlT2BzVUy6UxcDTTGA+KC7e4jlAkiL6PdBQeOGEbs+w2bAgnnH6DEFIiqIirmNiAUO7iXOdsZ4+E/WBRIwcEDEHMrTPBG/IDzfmo7SpTeKYYt8Euk7YGOZ5nOMuQIDAQAB",
+  "permissions": ["tabs", "tabGroups", "nativeMessaging", "debugger", "storage"],
+  "background": {"service_worker": "background.js"},
+  "action": {"default_title": "Paddock", "default_popup": "popup.html", "default_icon": {"16": "icon16.png", "48": "icon48.png", "128": "icon128.png"}},
+  "icons": {"16": "icon16.png", "48": "icon48.png", "128": "icon128.png"}
+}

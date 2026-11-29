@@ -129,17 +129,76 @@ def cursor(opts):
             "routing rule add this to Cursor Settings > Rules > User Rules:\n\n" + ROUTING]
 
 
+EXTENSION_ID = "ljccgmapcdldiehdgcjgdknkcipffafa"  # pinned by the "key" in extension/manifest.json
+HOST_NAME = "com.paddock.host"
+_MAC_BROWSERS = ("Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium", "BraveSoftware/Brave-Browser",
+                 "Microsoft Edge", "Arc/User Data", "Vivaldi")
+_LINUX_BROWSERS = ("google-chrome", "google-chrome-beta", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge", "vivaldi")
+
+
+def _host_dirs(extra=None):
+    """NativeMessagingHosts folders of the Chromium-family browsers installed for this user (plus `extra`)."""
+    if extra:
+        return [Path(extra) / "NativeMessagingHosts"]
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+        return [base / b / "NativeMessagingHosts" for b in _MAC_BROWSERS if (base / b).is_dir()]
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return [base / b / "NativeMessagingHosts" for b in _LINUX_BROWSERS if (base / b).is_dir()]
+
+
+def extension(opts):
+    """Copy the extension to a stable folder and register its native host with each browser found."""
+    from . import paths
+    if sys.platform == "win32":
+        return ["skipped: the extension's native host is not supported on Windows yet"]
+    home = paths.home_dir()
+    target = home / "extension"
+    done = []
+    if not opts.dry_run:
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(resources.files("paddock").joinpath("extension"), target)
+    done.append(f"extension    {target}")
+    launcher = home / "native-host"
+    env = {k: os.environ[k] for k in ("PD_HOME", "PD_RUNTIME_DIR") if os.environ.get(k)}
+    # A PD_NAME with no daemon yet became an owner alias at start-up (run.py): keep the name the caller gave.
+    name = os.environ.get("PD_NAME_GIVEN") or os.environ.get("PD_NAME")
+    if name and name != "default":
+        env["PD_NAME"] = name
+    # Chrome starts the host with its own environment: settings not given at setup must not leak in from it.
+    stray = [k for k in ("PD_HOME", "PD_NAME", "PD_RUNTIME_DIR", "PD_TMP_DIR", "BH_HOME", "BU_NAME", "BH_RUNTIME_DIR",
+                         "BH_TMP_DIR", "PADDOCK_HOME") if k not in env]
+    import shlex
+    keep = f"unset {' '.join(stray)}\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
+    _write(launcher, f"#!/bin/sh\n{keep}exec {shlex.quote(sys.executable)} -m paddock.native_host\n", opts.dry_run)
+    if not opts.dry_run:
+        os.chmod(launcher, 0o755)
+    manifest = json.dumps({"name": HOST_NAME, "description": "Paddock: agent tabs and questions for the extension",
+                           "path": str(launcher), "type": "stdio",
+                           "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"]}, indent=2) + "\n"
+    dirs = _host_dirs(opts.browser_dir)
+    for d in dirs:
+        _write(d / f"{HOST_NAME}.json", manifest, opts.dry_run)
+        done.append(f"native host  {d / (HOST_NAME + '.json')}")
+    if not dirs:
+        done.append("native host  no Chromium-family browser profile found; pass --browser-dir <its user data dir>")
+    done.append("then, once: chrome://extensions → turn on Developer mode → Load unpacked → choose " + str(target))
+    return done
+
+
 def run_cli(args):
     import argparse
     ap = argparse.ArgumentParser(prog="paddock setup", description="Install paddock where your agent looks for tools.")
-    ap.add_argument("agent", choices=("claude", "codex", "cursor"))
+    ap.add_argument("agent", choices=("claude", "codex", "cursor", "extension"))
+    ap.add_argument("--browser-dir", help="extension: the browser's user data dir, if it is not a standard one")
     ap.add_argument("--no-memory", dest="memory", action="store_false", help="do not add the routing rule to global instructions")
     ap.add_argument("--no-hook", dest="hook", action="store_false", help="Claude Code: no SessionEnd hook")
     ap.add_argument("--mcp", action="store_true", help="Claude Code: also register the MCP server")
     ap.add_argument("--alias", action="store_true", help="also install a `browser-harness` command that runs paddock")
     ap.add_argument("--dry-run", action="store_true", help="show what would change, change nothing")
     opts = ap.parse_args(args)
-    done = {"claude": claude, "codex": codex, "cursor": cursor}[opts.agent](opts)
+    done = {"claude": claude, "codex": codex, "cursor": cursor, "extension": extension}[opts.agent](opts)
     print(("would set up" if opts.dry_run else "set up") + f" paddock for {opts.agent}:")
     for line in done:
         print("  " + line)
