@@ -2,24 +2,15 @@
   "name": "paddock",
   "description": "Install paddock directly from this repo.",
   "owner": {
-    "name": "Browser Use",
-    "url": "https://browser-use.com"
+    "name": "Paddock contributors"
   },
   "plugins": [
     {
       "name": "paddock",
-      "description": "Direct CDP browser control for agents: coordinate clicks, screenshots, persistent Python session, local Chrome or Browser Use cloud. Ships skills only; the `paddock` CLI is a one-time install prerequisite.",
+      "description": "Private, multi-agent browser control for coding agents: your real Chrome over CDP, no telemetry, no page footprint. Ships skills only; the `paddock` CLI is a one-time install prerequisite.",
       "category": "automation",
       "source": ".",
-      "homepage": "https://github.com/browser-use/browser-harness",
-      "keywords": [
-        "browser",
-        "automation",
-        "cdp",
-        "chrome",
-        "scraping",
-        "screenshot"
-      ]
+      "keywords": ["browser", "automation", "cdp", "chrome", "multi-agent"]
     }
   ]
 }

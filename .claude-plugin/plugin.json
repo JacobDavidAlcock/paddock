@@ -1,13 +1,10 @@
 {
   "name": "paddock",
   "version": "0.1.0",
-  "description": "Direct browser control via CDP. Drives the user's real Chrome (or a Browser Use cloud browser) with coordinate clicks, screenshots, and Python helpers — no selector hunting. Requires the one-time `paddock` CLI install (see the skill's references/install.md).",
+  "description": "Private, multi-agent browser control via CDP. Drives the user's real Chrome with coordinate clicks, accessibility snapshots and Python helpers. Requires the one-time `paddock` CLI install (see the skill's references/install.md).",
   "author": {
-    "name": "Browser Use",
-    "url": "https://browser-use.com"
+    "name": "Paddock contributors"
   },
-  "homepage": "https://github.com/browser-use/browser-harness",
-  "repository": "https://github.com/browser-use/browser-harness",
   "license": "MIT",
-  "keywords": ["browser", "automation", "cdp", "chrome", "scraping", "screenshot", "browser-use", "paddock"]
+  "keywords": ["browser", "automation", "cdp", "chrome", "multi-agent", "paddock"]
 }
