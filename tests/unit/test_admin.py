@@ -199,7 +199,7 @@ def test_daemon_must_drive_the_browser_the_env_points_at(monkeypatch, have, mism
     ({}, "kept"),  # no answer is no reason to drop a healthy connection
     ({"pong": True, "browser_kind": "local"}, "restarted"),  # protocol 1 local daemon, nobody else on it
     ({"pong": True, "protocol": 1, "active": 2, "browser_kind": "local"}, "other agents are using it"),
-    ({"pong": True, "protocol": 1, "active": 0, "browser_kind": "cloud"}, "its Cloud browser would stop"),
+    ({"pong": True, "protocol": 1, "active": 0, "browser_kind": "cdp"}, "only its starter knows which browser it drives"),
     # restarted from this shell, a CDP daemon would come back on the person's local Chrome
     ({"pong": True, "protocol": 1, "active": 0, "browser_kind": "cdp"}, "only its starter knows which browser it drives"),
     ({"pong": True, "protocol": 1, "active": 0}, "only its starter knows which browser it drives"),
@@ -218,7 +218,7 @@ def test_only_an_idle_daemon_on_another_protocol_restarts(monkeypatch, ping, out
         with pytest.raises(RuntimeError, match=f"daemon-outdated: .*not restarted because {outcome}") as e:
             admin._restart_if_outdated("rig")
         assert restarted == []
-        assert ("Update paddock" in str(e.value)) is (outcome == "it is newer than this client")
+        assert ("Update this paddock install" in str(e.value)) is (outcome == "it is newer than this client")
 
 
 def test_a_required_daemon_on_another_protocol_is_never_restarted(monkeypatch):

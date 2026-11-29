@@ -147,6 +147,7 @@ IDEMPOTENT = {"Page.captureScreenshot", "Page.getLayoutMetrics", "Accessibility.
 TRANSIENT_ERRORS = ("Execution context was destroyed", "Cannot find context with specified id", "Could not find node with given id",
                     "No node with given id found", "Inspected target navigated or closed", "Cannot find default execution context")
 TRANSIENT_RETRIES = 3
+BROWSER_DOMAINS = ("Browser.", "SystemInfo.")  # browser-wide CDP domains: sent without a tab session
 
 
 REQUEST_HOLD = 120.0  # > the longest client wait (60 s screenshot)
@@ -417,8 +418,15 @@ class Tab:
     label: str | None = None  # name_session() of the agent driving it, shown by list_tabs()
     seen: float = field(default_factory=time.time)
     gone: str | None = None  # set when the tab closed or crashed: every later command on it gets this error
-    network: int = 0  # wait_for_network_idle() calls watching this tab: Network is enabled only while > 0
+    network: dict = field(default_factory=dict)  # wait_for_network_idle() watch id -> lease end: keeps the tab attached
     world: int | None = None  # executionContextId of the harness's isolated world in the current document
+    world_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one world per document, even under concurrent js()
+    doc: int = 0  # bumped on every main-frame navigation: a world created for an older document is not cached
+
+    def watched(self):
+        now = time.time()
+        self.network = {w: end for w, end in self.network.items() if end > now}  # a killed script's lease runs out
+        return bool(self.network)
 
 
 class Daemon:
@@ -454,6 +462,7 @@ class Daemon:
             self.next_handle += 1
             self.tabs[h] = Tab(h, tid)
             self.by_target[tid] = h
+            flags = flags or {"held": False}  # save even a bare listing: a restart must never hand out this number again
         t = self.tabs[h]
         for k, v in flags.items():
             setattr(t, k, v)
@@ -482,7 +491,7 @@ class Daemon:
         url = self.info.get(t.target, {}).get("url", "")
         t.gone = f"tab-{why}: tab {t.handle}{' ' + url if url else ''} {why}. Nothing was sent. Open another with new_tab(url)."
         self.by_session = {s: h for s, h in self.by_session.items() if h != t.handle}
-        t.session, t.dialog = None, None
+        t.session, t.dialog, t.world = None, None, None
         for o, h in list(self.owner_tab.items()):
             if h == t.handle:
                 del self.owner_tab[o]
@@ -526,7 +535,8 @@ class Daemon:
                         raise
                     self._gone(t, "closed")
                 else:
-                    t.session, t.world = sid, None
+                    # Page.enable on the new session re-reports a dialog that is still open
+                    t.session, t.world, t.dialog = sid, None, None
                     self.by_session[sid] = t.handle
                     self.own_targets.add(t.target)
                     await self._enable_default_domains(sid)
@@ -537,7 +547,7 @@ class Daemon:
     async def _detach(self, t):
         async with t.lock:
             if t.session:
-                sid, t.session = t.session, None
+                sid, t.session, t.dialog, t.world = t.session, None, None, None
                 self.by_session = {s: h for s, h in self.by_session.items() if h != t.handle}
                 await _silent(self.cdp.send_raw("Target.detachFromTarget", {"sessionId": sid}))
 
@@ -573,7 +583,7 @@ class Daemon:
                     if self.by_target.get(t.target) == h:
                         del self.by_target[t.target]
                 continue
-            if idle > TAB_IDLE and t.session and t.network == 0:
+            if idle > TAB_IDLE and t.session and not t.watched():
                 if os.environ.get("PD_CLOSE_IDLE_TABS") == "1":
                     await self._release(t)
                 else:
@@ -632,6 +642,8 @@ class Daemon:
         h = self.by_session.get(session_id)
         if method == "Target.attachedToTarget" and h:
             self.by_session[params["sessionId"]] = h  # auto-attached iframes and workers belong to their tab
+        elif method == "Target.detachedFromTarget" and session_id and params.get("sessionId") != session_id:
+            self.by_session.pop(params.get("sessionId"), None)
         if method.startswith("Target.") and not session_id:
             return self._target_event(method, params)
         if not session_id or session_id in self.browser_sessions:
@@ -651,7 +663,7 @@ class Daemon:
         elif method == "Page.javascriptDialogClosed" and session_id == t.session:
             t.dialog = None
         elif method == "Page.frameNavigated" and session_id == t.session and not (params.get("frame") or {}).get("parentId"):
-            t.world = None  # a new document: its isolated world is created on the next js()
+            t.world, t.doc = None, t.doc + 1  # a new document: its isolated world is created on the next js()
 
     def _target_event(self, method, p):
         info = p.get("targetInfo") or {}
@@ -671,7 +683,7 @@ class Daemon:
         elif method == "Target.detachedFromTarget":
             sid = p.get("sessionId")
             if (t := self.tabs.get(self.by_session.pop(sid, None))) and t.session == sid:
-                t.session = None  # re-attached on next use
+                t.session, t.dialog, t.world = None, None, None  # re-attached on next use
 
     async def _start_cdp_retrying_early_denials(self, url):
         """Open the CDP WebSocket; on local Chrome, retry a 403 that arrives at once.
@@ -873,7 +885,7 @@ class Daemon:
             handles = req.get("tabs") or ([self._resolve(req, hold=False).handle] if req.get("tab") or req.get("owner_explicit") else [])
             out = {}
             for h in handles:
-                t = self.tabs.get(h)
+                t = self.tabs.get(h) or self.tabs.get(self.by_target.get(h))
                 out[h] = "gone" if t is None or t.gone else await self._release(t)
             return {"released": out}
         if meta == "close_tab":
@@ -922,8 +934,12 @@ class Daemon:
         if meta == "pending_dialog":
             return {"dialog": t.dialog}
         if meta == "network":  # wait_for_network_idle() starting (on) or done: its tab stays attached meanwhile
-            t.network = max(0, t.network + (1 if req.get("on") else -1))
-            return {"session_id": await self._session(t), "watching": t.network}
+            watch = str(req.get("watch") or "")
+            if req.get("on"):
+                t.network[watch] = time.time() + min(float(req.get("lease") or 60), 3600)
+            else:
+                t.network.pop(watch, None)
+            return {"session_id": await self._session(t), "watching": t.watched()}
         if meta == "session":
             return {"session_id": await self._session(t)}
         if meta == "current_tab":
@@ -933,10 +949,14 @@ class Daemon:
 
     async def _world(self, t, sid):
         """The tab's isolated world: the page's DOM without its JS globals, invisible to page scripts."""
-        if t.world is None:
+        async with t.world_lock:
+            if t.world is not None:
+                return t.world
+            doc = t.doc
             r = await self.cdp.send_raw("Page.createIsolatedWorld", {"frameId": t.target, "worldName": "pd"}, session_id=sid)
-            t.world = r["executionContextId"]
-        return t.world
+            if t.doc == doc and t.session == sid:  # the document did not change while it was being created
+                t.world = r["executionContextId"]
+            return r["executionContextId"]
 
     async def _frame_tab(self, t, tid):
         """True when iframe target `tid` sits inside tab `t`."""
@@ -975,7 +995,13 @@ class Daemon:
                     self.by_session[result["sessionId"]] = self._register(params["targetId"], held=True).handle
             return {"result": result}
         if sid:  # an explicit session gets exactly that session, never a redirect
+            if req.get("world") == "isolated" and method == "Runtime.evaluate" and req.get("frame"):
+                # js(target_id=...) attaches for one call: a fresh world on that session, freed with it
+                ctx = await self.cdp.send_raw("Page.createIsolatedWorld", {"frameId": req["frame"], "worldName": "pd"}, session_id=sid)
+                params = {**params, "contextId": ctx["executionContextId"]}
             return {"result": await self.cdp.send_raw(method, params, session_id=sid)}
+        if method.startswith(BROWSER_DOMAINS):  # about the browser, not a page: needs no tab
+            return {"result": await self.cdp.send_raw(method, params)}
         t = self._resolve(req)
         isolated = req.get("world") == "isolated" and method == "Runtime.evaluate"
         retries = TRANSIENT_RETRIES if (req.get("retry") or method in IDEMPOTENT) else 0
@@ -997,7 +1023,7 @@ class Daemon:
                     async with t.lock:
                         if t.session == sid:
                             self.by_session.pop(sid, None)
-                            t.session = None
+                            t.session, t.dialog, t.world = None, None, None
                     continue
                 if attempt < retries and any(s in msg for s in TRANSIENT_ERRORS):
                     attempt += 1

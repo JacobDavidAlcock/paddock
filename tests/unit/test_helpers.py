@@ -569,10 +569,7 @@ def test_iframe_target_is_a_daemon_command(monkeypatch):
 
 def test_use_browser_says_it_lasts_one_call():
     """The next CLI call is back on PD_NAME; the docs must not promise more."""
-    from pathlib import Path
-    skill = (Path(helpers.__file__).parent / "SKILL.md").read_text(encoding="utf-8")
     assert "PD_NAME=<name>" in helpers.use_browser.__doc__ and "does not last" in helpers.use_browser.__doc__
-    assert "`use_browser(name)` switches for the rest of one call only, so use `PD_NAME=<name>` for later calls" in skill
 
 
 
@@ -946,3 +943,12 @@ def test_js_runs_in_the_isolated_world_unless_asked(monkeypatch):
     assert helpers.js("1") == 1
     assert helpers.js("1", world="page") == 1
     assert [r.get("world") for r in sent] == ["isolated", None]
+
+
+def test_type_text_inserts_once_or_presses_each_key(monkeypatch):
+    sent, keys = [], []
+    monkeypatch.setattr(helpers, "cdp", lambda method, **p: sent.append((method, p)))
+    monkeypatch.setattr(helpers, "press_key", keys.append)
+    helpers.type_text("hi")
+    helpers.type_text("ok", keys=True)
+    assert sent == [("Input.insertText", {"text": "hi"})] and keys == ["o", "k"]

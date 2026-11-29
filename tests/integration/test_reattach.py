@@ -40,7 +40,7 @@ def test_a_killed_daemon_is_started_again_without_waiting_for_its_zombie(chrome_
     """It stayed a zombie of this process, with its pid and start time, and ensure_daemon() waited 60 s for it to
     come up, then failed with the dead daemon's last log line."""
     name = f"test-{uuid.uuid4().hex[:8]}"
-    env = {"PD_CDP_WS": chrome_ws, "PD_TAB_MARKER": "0"}
+    env = {"PD_CDP_WS": chrome_ws}
     try:
         admin.ensure_daemon(name=name, env=env)
         old = ipc.identify(name)

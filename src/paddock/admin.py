@@ -423,11 +423,11 @@ def _restart_if_outdated(name=None, may_restart=True, ping=None):
     if not ping.get("pong") or have == ipc.PROTOCOL:  # an unanswered ping is no reason to drop a healthy connection
         return False
     if have > ipc.PROTOCOL:
-        why, fix = "it is newer than this client", "Update paddock (paddock --update)."
+        why, fix = "it is newer than this client", "Update this paddock install."
     elif not may_restart:
         why, fix = "it must stay as provisioned", "Have its orchestrator restart it."
     elif kind != "local":
-        why = "its Cloud browser would stop" if kind == "cloud" else "only its starter knows which browser it drives"
+        why = "only its starter knows which browser it drives"
         fix = "Stop it with paddock --reload and start it again the way it was started."
     elif ping.get("active"):
         why, fix = "other agents are using it", "Retry when they finish, or run paddock --reload."
@@ -651,15 +651,6 @@ def ensure_daemon(wait=None, name=None, env=None):
                 info = _ping(name, health=True)
         else:
             browser_kind = daemon_browser_kind(name)
-            if browser_kind in {"cloud", None}:
-                # A failed CDP probe can be temporary. Shutdown destroys the Cloud
-                # session; this caller may not have its transport to reconnect.
-                # Unknown kind may also own a Cloud browser. Leave cleanup explicit.
-                raise RuntimeError(
-                    f"daemon {name or NAME!r} is unhealthy; existing browser preserved. "
-                    f"Retry after it recovers, or explicitly stop_remote_daemon({name or NAME!r}) "
-                    "when finished; the Cloud browser still bills until stopped or timed out."
-                )
             prior = ipc.read_remote_marker(daemon_name) or {}
             restart_daemon(name)
             if local and browser_kind != "local":
@@ -670,10 +661,9 @@ def ensure_daemon(wait=None, name=None, env=None):
         what = " ".join(str(v) for v in (marker.get("kind"), marker.get("browser_id")) if v) or "unknown"
         raise RuntimeError(
             f"remote-browser-ended: daemon {daemon_name!r} was attached to a remote browser ({what}) "
-            "that is gone (cloud timeout, browser stopped, or daemon exited). paddock will not "
-            "fall back to local Chrome under this name. Start a new one with "
-            f"start_remote_daemon({daemon_name!r}), or run restart_daemon({daemon_name!r}) "
-            f"(CLI: PD_NAME={daemon_name} paddock --reload) to use local Chrome under this name."
+            "that is gone (browser stopped, or daemon exited). paddock will not "
+            "fall back to local Chrome under this name. Set PD_CDP_URL/PD_CDP_WS to start it again, "
+            f"or run `PD_NAME={daemon_name} paddock --reload` to use local Chrome under this name."
         )
 
     import subprocess, sys

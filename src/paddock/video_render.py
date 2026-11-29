@@ -190,12 +190,10 @@ finally:
     except Exception:
         pass
     try:
-        switch_tab(previous) if previous else new_tab()
+        if previous:
+            use_tab(previous)
     except Exception:
-        try:
-            new_tab()
-        except Exception:
-            pass
+        pass
     if target is not None:
         try:
             close_tab(target)
@@ -379,9 +377,10 @@ except Exception:
     downloads_reset = False
 targets = [tab for tab in list_tabs() if tab.get('url') == cfg['url']]
 try:
-    switch_tab(cfg['previous']) if cfg.get('previous') else new_tab()
+    if cfg.get('previous'):
+        use_tab(cfg['previous'])
 except Exception:
-    new_tab()
+    pass
 for tab in targets:
     try:
         close_tab(tab)

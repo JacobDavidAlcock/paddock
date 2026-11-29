@@ -98,7 +98,7 @@ def _send(req, response_timeout=DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS):
     return r
 
 
-def cdp(method, session_id=None, _response_timeout=None, _retry=False, _world=None, **params):
+def cdp(method, session_id=None, _response_timeout=None, _retry=False, _world=None, _frame=None, **params):
     """Raw CDP on this script's tab. cdp('Page.navigate', url='...'), cdp('DOM.getDocument', depth=-1)."""
     if _response_timeout is None:
         _response_timeout = SLOW_IPC_RESPONSE_TIMEOUT_SECONDS if method in SLOW_CDP_METHODS else DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS
@@ -107,6 +107,8 @@ def cdp(method, session_id=None, _response_timeout=None, _retry=False, _world=No
         req["retry"] = True  # read-only: the daemon may repeat it while a navigation swaps the document
     if _world:
         req["world"] = _world
+    if _frame:
+        req["frame"] = _frame  # the frame of an explicit session, for its isolated world
     return _send(req, response_timeout=_response_timeout).get("result", {})
 
 
@@ -165,11 +167,12 @@ def _runtime_value(response, expression):
     return None
 
 
-def _runtime_evaluate(expression, session_id=None, await_promise=False, retry=False, world="isolated"):
+def _runtime_evaluate(expression, session_id=None, await_promise=False, retry=False, world="isolated", frame=None):
     """world="isolated": a world of the harness's own, sharing the DOM but not the page's JS globals,
     so the page cannot see what runs there. world="page": the page's own JS context."""
     try:
-        r = cdp("Runtime.evaluate", session_id=session_id, _retry=retry, _world=None if session_id or world == "page" else world,
+        isolated = world != "page" and (frame or not session_id)  # an explicit session is isolated only with its frame
+        r = cdp("Runtime.evaluate", session_id=session_id, _retry=retry, _world="isolated" if isolated else None, _frame=frame,
                 expression=expression, returnByValue=True, awaitPromise=await_promise)
     except TimeoutError as e:
         raise RuntimeError(f"Runtime.evaluate timed out; expression: {_js_snippet(expression)}") from e
@@ -203,7 +206,7 @@ def page_info():
 
     If a native dialog (alert/confirm/prompt/beforeunload) is open, returns
     {dialog: {type, message, ...}} instead — the page's JS thread is frozen
-    until the dialog is handled (see interaction-skills/dialogs.md).
+    until the dialog is handled (see `paddock guide dialogs`).
     Right after new_tab(url)/goto_url(url) it waits for the new document's
     <html> element (up to PAGE_INFO_ROOT_WAIT_S)."""
     deadline = time.monotonic() + PAGE_INFO_ROOT_WAIT_S
@@ -245,8 +248,14 @@ def click_at_xy(x, y, button="left", clicks=1):
     cdp("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button=button, clickCount=clicks)
     cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button=button, clickCount=clicks)
 
-def type_text(text):
-    cdp("Input.insertText", text=text)
+def type_text(text, keys=False):
+    """Type into the focused element. Default: one insertText (fast; frameworks see real input events).
+    keys=True: a real keydown/keypress/keyup per character, for pages that listen to keystrokes."""
+    if not keys:
+        cdp("Input.insertText", text=text)
+        return
+    for ch in text:
+        press_key(ch)
 
 _SELECT_ALL_MODIFIER = None
 def _select_all_modifier():
@@ -740,12 +749,13 @@ def wait_for_network_idle(timeout=10.0, idle_ms=500):
     last_activity = time.time()
     inflight = {}  # requestId -> frameId
     children = {}  # sessionId -> targetId of the tab's attached iframes (== their frameId) and workers
-    active_session = _send({"meta": "network", "on": True}).get("session_id")
+    watch = os.urandom(6).hex()  # a lease, not a counter: a script killed mid-wait cannot pin its tab forever
+    active_session = _send({"meta": "network", "on": True, "watch": watch, "lease": timeout + 5}).get("session_id")
     try:
         return _network_idle_loop(deadline, last_activity, inflight, children, active_session, idle_ms)
     finally:
         try:
-            _send({"meta": "network", "on": False})
+            _send({"meta": "network", "on": False, "watch": watch})
         except Exception:
             pass
 
@@ -791,7 +801,7 @@ def js(expression, target_id=None, world="isolated"):
     """
     sid = cdp("Target.attachToTarget", targetId=target_id, flatten=True)["sessionId"] if target_id else None
     try:
-        result = _js_evaluate(expression, sid, world)
+        result = _js_evaluate(expression, sid, world, frame=target_id)
     except BaseException:
         # Keep the evaluation error; a detach failure here must not replace it.
         if sid:
@@ -805,12 +815,12 @@ def js(expression, target_id=None, world="isolated"):
     return result
 
 
-def _js_evaluate(expression, sid, world="isolated"):
+def _js_evaluate(expression, sid, world="isolated", frame=None):
     try:
-        return _runtime_evaluate(expression, session_id=sid, await_promise=True, world=world)
+        return _runtime_evaluate(expression, session_id=sid, await_promise=True, world=world, frame=frame)
     except RuntimeError as e:
         if _is_illegal_return_error(e):
-            return _runtime_evaluate(_wrap_js_function(expression), session_id=sid, await_promise=True, world=world)
+            return _runtime_evaluate(_wrap_js_function(expression), session_id=sid, await_promise=True, world=world, frame=frame)
         raise
 
 
@@ -865,12 +875,25 @@ def upload_file(target, path):
                             "this.files=d.files;for(const t of['input','change'])this.dispatchEvent(new Event(t,{bubbles:true}))}")
 
 
+_USER_AGENT = None
+def _browser_user_agent():
+    """The connected Chrome's own User-Agent, so http_get() requests look like that browser's."""
+    global _USER_AGENT
+    if _USER_AGENT is None:
+        try:
+            _USER_AGENT = _send({"method": "Browser.getVersion", "params": {}, "session_id": None, "tab": None},
+                                response_timeout=2).get("result", {}).get("userAgent") or "Mozilla/5.0"
+        except Exception:  # no daemon: http_get() needs no browser
+            _USER_AGENT = "Mozilla/5.0"
+    return _USER_AGENT
+
+
 def http_get(url, headers=None, timeout=20.0):
     """Pure HTTP — no browser. Use for static pages / APIs. Wrap in ThreadPoolExecutor for bulk.
 
     Returns str, or bytes when the body is not UTF-8 text (zip, pdf, image)."""
     import gzip, urllib.request
-    h = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
+    h = {"User-Agent": _browser_user_agent(), "Accept-Encoding": "gzip"}
     if headers: h.update(headers)
     with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
         data = r.read()

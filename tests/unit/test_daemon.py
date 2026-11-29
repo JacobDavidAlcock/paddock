@@ -656,12 +656,12 @@ def test_a_lost_isolated_world_is_recreated_once():
 def test_a_tab_being_watched_for_network_idle_is_never_detached_by_the_sweep():
     d = _daemon()
     d.stop = asyncio.Event()
-    _run(d, meta("new_tab"), meta("network", tab="t1", on=True))
+    _run(d, meta("new_tab"), meta("network", tab="t1", on=True, watch="w1", lease=30))
     d.tabs["t1"].seen = time.time() - daemon.TAB_IDLE - 1
     asyncio.run(d.sweep())
     assert d.tabs["t1"].session is not None
-    _run(d, meta("network", tab="t1", on=False))
-    assert d.tabs["t1"].network == 0
+    _run(d, meta("network", tab="t1", on=False, watch="w1"))
+    assert not d.tabs["t1"].watched()
 
 
 def test_sweep_detaches_idle_tabs_but_keeps_their_handles():
@@ -748,3 +748,89 @@ def test_an_unknown_request_opens_no_tab():
     n = len(d.cdp.calls)
     assert "unknown request" in _run(d, meta("bogus", tab="t1"))[0]["error"]
     assert len(d.cdp.calls) == n
+
+
+def test_browser_wide_calls_need_no_tab():
+    d = _daemon()
+    assert _run(d, req(None, "Browser.getVersion"))[0] == {"result": {}}
+    assert [(m, s) for m, _p, s in d.cdp.calls] == [("Browser.getVersion", None)]
+
+
+# --- review findings ---
+
+
+def test_a_listed_handle_is_never_handed_out_again_after_a_restart():
+    d = _daemon(PERSON)
+    assert _run(d, meta("tabs"))[0]["tabs"][0]["tab"] == "t1"  # listed only: nothing held
+    again = _daemon(PERSON)
+    again.cdp.n = 10
+    again._load({"person-tab"})
+    assert _run(again, meta("new_tab"))[0]["tab"] == "t2"
+
+
+def test_concurrent_js_on_a_fresh_document_shares_one_world():
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    evaluate = {**req("t1", "Runtime.evaluate", expression="1"), "world": "isolated"}
+
+    async def go():
+        return await asyncio.gather(*(d.handle(evaluate) for _ in range(5)))
+    asyncio.run(go())
+    assert len([1 for m, _p, _s in d.cdp.calls if m == "Page.createIsolatedWorld"]) == 1
+    assert len({p["contextId"] for m, p, _s in d.cdp.calls if m == "Runtime.evaluate"}) == 1
+
+
+def test_a_world_created_across_a_navigation_is_not_cached():
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    t = d.tabs["t1"]
+    real = d.cdp.send_raw
+
+    async def navigating(method, params=None, session_id=None):
+        r = await real(method, params, session_id)
+        if method == "Page.createIsolatedWorld":
+            d._record_event("Page.frameNavigated", {"frame": {"id": "tab-1"}}, t.session)
+        return r
+    d.cdp.send_raw = navigating
+    _run(d, {**req("t1", "Runtime.evaluate", expression="1"), "world": "isolated"})
+    assert t.world is None
+
+
+def test_js_in_an_iframe_session_gets_its_own_isolated_world():
+    d = _daemon()
+    [r] = _run(d, {**req(None, "Runtime.evaluate", expression="1"), "session_id": "frame-session", "world": "isolated", "frame": "f1"})
+    [(m1, p1, _), (m2, p2, s2)] = d.cdp.calls
+    assert (m1, p1["frameId"]) == ("Page.createIsolatedWorld", "f1")
+    assert m2 == "Runtime.evaluate" and p2["contextId"] and s2 == "frame-session"
+
+
+def test_a_dialog_is_forgotten_with_its_session():
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    t = d.tabs["t1"]
+    d._record_event("Page.javascriptDialogOpening", {"type": "alert"}, t.session)
+    asyncio.run(d._detach(t))
+    assert _run(d, meta("pending_dialog", tab="t1"))[0] == {"dialog": None}
+
+
+def test_a_killed_watchers_lease_runs_out():
+    d = _daemon()
+    _run(d, meta("new_tab"), meta("network", tab="t1", on=True, watch="dead", lease=1))
+    d.tabs["t1"].network["dead"] = time.time() - 1
+    assert not d.tabs["t1"].watched()
+
+
+def test_release_accepts_a_target_id():
+    d = _daemon(PERSON)
+    _run(d, meta("use_tab", use="person-tab"))
+    assert _run(d, meta("release_tabs", tabs=["person-tab"]))[0] == {"released": {"person-tab": "released"}}
+    assert not d.tabs["t1"].held
+
+
+def test_detached_child_sessions_are_forgotten():
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    s1 = d.tabs["t1"].session
+    d._record_event("Target.attachedToTarget", {"sessionId": "child", "targetInfo": {"targetId": "f"}}, s1)
+    d._record_event("Target.detachedFromTarget", {"sessionId": "child"}, s1)
+    assert "child" not in d.by_session and d.by_session[s1] == "t1"

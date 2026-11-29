@@ -10,12 +10,12 @@ The server starts on stdio and exposes one MCP tool per paddock
 helper. Each tool ensures the daemon is running, calls the existing helper,
 and returns JSON text. Helper failures use MCP's tool-error channel.
 """
+import contextvars
 import functools
 import json
 import math
 import os
 import sys
-from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -101,22 +101,27 @@ def _dump(value: Any) -> str:
     )
 
 
-@contextmanager
-def _stderr_stdout():
-    """Redirect stdout to stderr for the duration of the context.
+_IN_TOOL = contextvars.ContextVar("paddock_in_tool", default=False)
 
-    Some paddock helpers (start_recording, stop_recording) print status
-    messages. Under MCP stdio, any stdout output that isn't a valid JSON-RPC
-    message corrupts the protocol. Redirect stdout → stderr so those messages
-    reach the client's logs without breaking the wire format.
-    """
-    saved = sys.stdout
-    sys.stdout = sys.stderr
-    try:
-        yield
-    finally:
-        sys.stdout = saved
 
+class _ToolPrintsToStderr:
+    """sys.stdout for the server process: print() inside a tool call (helpers print status lines such as
+    "tab t3") goes to stderr, so it never lands in the JSON-RPC stream on stdout. Per call through a
+    ContextVar, so concurrent tool calls never race over a swapped global. The MCP transport writes to
+    `.buffer`, the real stdout."""
+
+    def __init__(self, real):
+        self._real = real
+        self.buffer = real.buffer
+
+    def write(self, text):
+        return (sys.stderr if _IN_TOOL.get() else self._real).write(text)
+
+    def flush(self):
+        (sys.stderr if _IN_TOOL.get() else self._real).flush()
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
 
 
 TAB_DOC = (" `tab`: the handle browser_new_tab returned (\"t3\"). Pass it on every call: several agents can share "
@@ -134,14 +139,15 @@ def _tool(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         token = helpers._TAB.set(kwargs.get("tab"))  # this call's tab only: concurrent calls never cross
+        quiet = _IN_TOOL.set(True)
         try:
             ensure_daemon()
-            with _stderr_stdout():
-                result = fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
             return _dump(result)
         except Exception as exc:  # noqa: BLE001 -- browser failures must reach the MCP client.
             raise ToolError(str(exc)) from exc
         finally:
+            _IN_TOOL.reset(quiet)
             helpers._TAB.reset(token)
 
     doc = (fn.__doc__ or "") + (TAB_DOC if "tab" in fn.__code__.co_varnames[:fn.__code__.co_argcount] else "")
@@ -326,6 +332,8 @@ def browser_stop_recording():
 
 def main() -> None:
     """Run the Paddock MCP server over stdio."""
+    if not isinstance(sys.stdout, _ToolPrintsToStderr):
+        sys.stdout = _ToolPrintsToStderr(sys.stdout)
     SERVER.run()
 
 

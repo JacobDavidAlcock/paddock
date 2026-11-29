@@ -97,3 +97,22 @@ def test_requests_carry_only_the_browsers_own_headers(browser):
     headers = next(h for p, h in site.requests if p == "/form?h=1")
     assert not [k for k in headers if k.lower().startswith(("x-", "paddock", "browser-use"))], headers
     assert "HeadlessChrome" in headers["User-Agent"] or "Chrome" in headers["User-Agent"]
+
+
+PAGES["/outer"] = "<!doctype html><title>Outer</title><iframe src='INNER'></iframe>"
+PAGES["/inner"] = "<!doctype html><title>Inner</title><p id=t>inside</p>"
+
+
+def test_js_in_a_cross_site_iframe_stays_out_of_its_page(browser):
+    run, site = browser
+    inner = site.base.replace("127.0.0.1", "localhost") + "/inner"
+    site.pages["/outer"] = PAGES["/outer"].replace("INNER", inner)
+    tab = run("print(new_tab('BASE/outer')); wait_for_load(); wait(0.5)").split()[-1]
+    out = run.json("""
+import json
+f = iframe_target("/inner")
+text = js("document.getElementById('t').textContent", target_id=f)
+js("window.mine = 1", target_id=f)
+print(json.dumps({"text": text, "leak": js("typeof window.mine", target_id=f, world="page")}))
+""", tab)
+    assert out == {"text": "inside", "leak": "undefined"}

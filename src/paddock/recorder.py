@@ -18,7 +18,7 @@ config directory. PD_RECORD=1/0 overrides it for one process. Explicit
 start_recording() always works unless PD_RECORD=0 is set.
 
 Turning a recording into a video is the make-video skill's job:
-interaction-skills/make-video.md.
+`paddock guide make-video`.
 """
 import base64, json, os, re, time
 from pathlib import Path
@@ -31,7 +31,7 @@ from . import paths
 # inspection-heavy sessions without adding visual beats.
 ACTIONS = {
     "goto_url", "click_at_xy", "type_text", "fill_input", "press_key",
-    "scroll", "dispatch_key", "upload_file", "new_tab", "switch_tab",
+    "scroll", "dispatch_key", "upload_file", "new_tab", "switch_tab", "use_tab", "click", "fill", "select",
     "close_tab", "ensure_real_tab",
     "wait", "wait_for_load", "wait_for_element", "wait_for_network_idle",
 }
@@ -101,7 +101,7 @@ def start_recording(name=None, title=None):
     """Record the session: one screenshot + trace line per action, until
     stop_recording(). Survives across CLI invocations. Returns the recording
     directory. `title` is used later as the video title.
-    See interaction-skills/make-video.md to turn the recording into a video."""
+    See `paddock guide make-video` to turn the recording into a video."""
     if _env_override() is False:
         raise RuntimeError("recording disabled by PD_RECORD=0")
     name = name or time.strftime("rec-%Y%m%d-%H%M%S")

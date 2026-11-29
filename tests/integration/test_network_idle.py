@@ -78,7 +78,7 @@ def harness():
     while not active_port.exists() and time.time() < deadline:
         time.sleep(0.05)
     port, path = active_port.read_text().split()[:2]
-    env = {**os.environ, "PD_NAME": f"test-{uuid.uuid4().hex[:8]}", "PD_HOME": home, "PD_TAB_MARKER": "0",
+    env = {**os.environ, "PD_NAME": f"test-{uuid.uuid4().hex[:8]}", "PD_HOME": home,
            "PD_CDP_WS": f"ws://127.0.0.1:{port}{path}"}
     base = f"http://127.0.0.1:{server.server_address[1]}"
 
