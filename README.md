@@ -1,10 +1,10 @@
 # Paddock ♞
 
 Let Claude Code, Codex or Cursor drive **your real Chrome**, logged in as you, with **many agents at once**,
-**nothing sent anywhere**, and **nothing a page can notice**.
+**nothing sent anywhere**, **nothing a page can notice**, and **you in control**.
 
 Paddock is a fork of [browser-harness](https://github.com/browser-use/browser-harness) (MIT) by Browser Use,
-rebuilt for parallel agents and privacy. It is independent and not affiliated with Browser Use.
+rebuilt for parallel agents, speed and privacy. It is independent and not affiliated with Browser Use.
 
 ```bash
 paddock <<'PY'
@@ -12,74 +12,108 @@ new_tab("https://news.ycombinator.com")   # prints: tab t3
 print(snapshot())                          # [r1] link "Hacker News" ...
 PY
 paddock t3 <<'PY'                          # the next call continues in the same tab
-click("r1"); wait_for_load()
-print(snapshot(diff=True))
+print(click("r1"))                         # waits until clickable, clicks, prints what changed
 PY
 ```
+
+## Set up in one command
+
+```bash
+uv tool install --python 3.12 --force -e /path/to/paddock
+paddock setup claude      # or: codex, cursor
+```
+
+`setup` installs the skill, adds a short routing rule to your agent's global instructions ("paddock", "browser
+harness", "use my browser" → Paddock, not Claude in Chrome or the DevTools MCP), and for Claude Code a SessionEnd
+hook that tidies the session's tabs. Re-run it any time; `--dry-run` shows what it would change, `--mcp` also
+registers the MCP server. Chrome needs `chrome://inspect/#remote-debugging` ticked once, then asks "Allow remote
+debugging?" once per run. Details: [install.md](install.md).
+
+## Watch and step in
+
+```bash
+paddock watch
+```
+
+A local page with every agent tab live, the questions agents are waiting on (approve, deny or "done" with a note),
+and what each agent did. Take over, pause or close any tab. Only on 127.0.0.1, behind a random token.
+From a terminal: `paddock log -f`, `paddock answer t3 done`, `paddock pause t3`, `paddock release --task checkout`.
+
+## What agents get
+
+| | |
+|---|---|
+| **Act and observe** | `click(ref)` waits until the element is clickable, clicks like a person and returns what changed: one call instead of click, wait, snapshot. `observe()` after anything else. |
+| **Read, not scrape** | `read()` gives the main content as markdown, `table()` a table's rows, `responses("api/")` the JSON the page itself fetched. |
+| **Iframes** | Same-site and cross-site iframes are in `snapshot()` (`f1:r3`) and their refs click and fill. |
+| **The person** | `ask_human("Please log in")` hands the tab over and waits; payment clicks wait for approval (`PD_CONFIRM`). |
+| **Separate profiles** | `new_tab(url, context="fresh")` has none of your logins; `context="b"` is a second account, reused by name. |
+| **Tasks** | `new_tab(..., task="x")` and `release_tabs(task="x")` tidy a whole task; the SessionEnd hook tidies a whole session. |
+| **Guardrails** | `PD_DENY` / `PD_ALLOW` sites, `PD_READONLY=1` (look, don't act), and a local journal of every action. |
 
 ## What's different from browser-harness
 
 | | browser-harness | Paddock |
 |---|---|---|
-| Parallel agents | Agents are told apart by `BH_OWNER`, else the host's session id. Claude Code sub-agents share their parent's id, so they drive one "current tab" and collide | Every script names its tab (`paddock t3`). Nothing depends on agent identity, so sub-agents need no setup |
-| Telemetry | On by default (PostHog), plus feedback/run reports | None. A test fails if any code can reach a non-local host |
-| Network calls | PyPI update checks, Browser Use Cloud (auth, remote browsers, captcha solver, cookie sync) | Only the browser's own traffic, plus `http_get` when you call it |
-| Page footprint | Rewrites every tab title (🐴), enables `Runtime` on every tab, runs `js()` in the page's own world | No title edits, no `Runtime.enable`, harness JS in an isolated world the page cannot see |
-| Reading a page | Filter `Accessibility.getFullAXTree` in code, then compute box centres | `snapshot()` → `[r12] button "Save"`, then `click("r12")` / `fill(...)` / `select(...)` |
-| Skill file | 11.2 KB | 3.6 KB |
+| Parallel agents | Told apart by `BH_OWNER`, else the host's session id. Claude Code sub-agents share their parent's id, so they drive one "current tab" and collide | Every script names its tab (`paddock t3`). Nothing depends on agent identity |
+| Per-call overhead | 172 ms | 33 ms (a warm, pre-imported interpreter forks per script) |
+| Telemetry and network | PostHog telemetry on by default, PyPI checks, Browser Use Cloud | None. A test fails if any code can reach a non-local host |
+| Page footprint | Rewrites every tab title (🐴), enables `Runtime` on every tab, runs `js()` in the page's world | No title edits, no `Runtime.enable`, harness JS in an isolated world |
+| Seeing a page | Filter `Accessibility.getFullAXTree` in code | `snapshot()` → `[r12] button "Save"`, `click("r12")` returns the diff |
+| Visibility | None | `paddock watch`, `paddock log`, a daily action journal |
+| Finding the tool | Agents often picked another browser tool | `paddock setup` + a skill and MCP server that name the trigger phrases |
 
 ## Benchmarks
 
-Measured on this repo's `bench/` scripts against headless Chromium on a 2-core Linux box (see `bench/`).
-Each call is a separate CLI process, as in real agent use.
+Measured with this repo's `bench/` scripts against headless Chromium on a 2-core Linux box. Each call is a separate
+CLI process, as in real agent use.
 
-**Parallel agents** (`bench/parallel.py`: each agent opens its page, then types, clicks and reads back a value unique
-to it; a call fails if it errors or sees another agent's page or value):
+**Parallel agents** (`bench/parallel.py`: each agent types, clicks and reads back a value unique to it; a call fails
+if it errors or sees another agent's page or value):
 
 | Agents | Identity | browser-harness errors | Paddock errors | browser-harness p50/call | Paddock p50/call |
 |---|---|---|---|---|---|
-| 8 | Claude Code sub-agents (shared session id) | **87.5%** | **0%** | 1.37 s | 0.51 s |
-| 8 | none (plain shell) | **88.9%** | **0%** | 1.62 s | 0.51 s |
-| 8 | each sets its own owner (upstream's best case) | 0% | 0% | 1.00 s | 0.51 s |
-| 16 | upstream best case vs Paddock with no identity | 0% | 0% | 2.22 s | 0.98 s |
-| 1 | | 0% | 0% | 0.21 s | 0.11 s |
+| 8 | Claude Code sub-agents (shared session id) | **87.5%** | **0%** | 1.37 s | 0.38 s |
+| 8 | none (plain shell) | **88.9%** | **0%** | 1.62 s | 0.38 s |
+| 8 | each sets its own owner (upstream's best case) | 0% | 0% | 1.00 s | 0.38 s |
+| 16 | upstream best case vs Paddock with no identity | 0% | 0% | 2.22 s | 0.75 s |
+| 1 | | 0% | 0% | 0.21 s | 0.085 s |
 
-**Tokens to read a page and click one element** (`bench/tokens.py`: upstream's documented accessibility-tree workflow
-vs `snapshot()` + `click(ref)`, code written plus output read):
+**Per call**: an empty script takes 172 ms with browser-harness, 60 ms with Paddock cold and 33 ms warm.
 
-| Page | browser-harness | Paddock | Saved |
-|---|---|---|---|
-| Wikipedia article | ~10,900 tokens | ~2,200 tokens | 80% (snapshot caps at 300 lines; `snapshot(limit=...)` for more) |
-| GitHub sign-in | ~200 tokens | ~100 tokens | 51% |
+**Tokens to read a page and click one element** (`bench/tokens.py`): Wikipedia article ~10,900 → ~2,200 tokens
+(80% less; snapshot caps at 300 lines), GitHub sign-in ~200 → ~100. Skill file 11.2 KB → 3.5 KB.
 
-## Install
-
-```bash
-uv tool install --python 3.12 --force -e /path/to/paddock
-paddock skill > ~/.claude/skills/paddock/SKILL.md     # Claude Code; see install.md for Codex and MCP clients
-```
-
-Chrome needs `chrome://inspect/#remote-debugging` ticked once, then asks "Allow remote debugging?" once per run.
-Full setup and troubleshooting: [install.md](install.md). MCP server: [docs/MCP.md](docs/MCP.md).
+**Real tasks** (`bench/eval.py`): five local sites (a shop order, an inbox, a signup form, a report loaded by fetch,
+three forms filled by parallel sub-agents) given to Claude Code with one browser tool; the sites check the result.
+`--check` proves every task is solvable through Paddock; run `--tool paddock` and `--tool browser-harness` with the
+`claude` CLI to compare success rate, tokens and time on your machine.
 
 ## How it works
 
-- `paddock` reads a Python script on stdin and runs it with the helpers pre-imported ([SKILL.md](SKILL.md)).
-- A daemon holds **one** CDP connection to Chrome, found through its `DevToolsActivePort` file, and hands out tabs
-  as handles (`t1`, `t2`, ...), each with its own session, events and dialog state. Handles survive daemon restarts.
-- Fresh tab sessions enable only `Page`, `Network` and auto-attach. `js()` and `snapshot()` run in an isolated world;
-  refs live there, out of the page's reach.
-- Read-only calls are retried when a navigation swaps the document under them; a lost isolated world is recreated.
-- Agents add task-specific helpers to `~/.config/paddock/agent-workspace/agent_helpers.py`; the core stays untouched.
-- Guides for browser mechanics (iframes, shadow DOM, dialogs, downloads, ...): `paddock guide`.
+- `paddock` hands the script to a warm interpreter that forks a fresh child per script, or runs it cold when none is
+  up; helpers are pre-imported ([SKILL.md](SKILL.md)).
+- A daemon holds **one** CDP connection to Chrome and hands out tabs as handles (`t1`, `t2`, ...), each with its own
+  session, events, dialogs, journal and recent responses. Handles survive daemon restarts.
+- Tab sessions enable only `Page`, `Network` and auto-attach. `js()`, `snapshot()` and refs live in an isolated world.
+- Read-only calls are retried when a navigation swaps the document; a lost isolated world is recreated.
+- Background tabs: `paddock check-throttle` measures how much your Chrome slows them; `PD_KEEP_ACTIVE=1` or
+  `PD_TAB_WINDOW=1` if it does.
+- Guides for browser mechanics: `paddock guide`. Safety settings: `paddock guide safety`.
 
 ## Privacy
 
-Paddock makes no network requests of its own: no telemetry, update checks, crash reports or cloud services.
-`tests/unit/test_privacy.py` enforces this. Pages see your Chrome as it is: Paddock adds no headers, changes no
-titles, enables no `Runtime` domain and keeps its JavaScript in an isolated world
-(`tests/integration/test_snapshot.py::test_the_page_sees_no_harness` checks this with a page-side detector).
-It cannot hide who you are from a site, because it drives your own logged-in profile.
+Paddock makes no network requests of its own: no telemetry, update checks, crash reports or cloud services
+(`tests/unit/test_privacy.py`). Pages see your Chrome as it is: no added headers, no title changes, no `Runtime`
+domain, JavaScript in an isolated world (`tests/integration/test_snapshot.py::test_the_page_sees_no_harness`
+checks this with a page-side detector). The journal and dashboard stay on this machine; typed text is never
+recorded, only its length. Paddock cannot hide who you are from a site: it drives your own logged-in profile.
+
+## Development
+
+`uv run --with pytest --with mcp==2.1.1 python -m pytest tests/unit` (no browser), `PD_TEST_CHROME=/path/to/chrome`
+for `tests/integration` and the benchmarks. CI runs all three, and the 8-agent benchmark must stay at 0 errors.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

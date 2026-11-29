@@ -8,7 +8,9 @@ PD_TEST_CHROME=/path/to/chrome uv run --with pytest python -m pytest tests/integ
 PD_TEST_CHROME=/path/to/chrome uv run python bench/parallel.py --agents 8 --identity subagent
 ```
 
-The parallel benchmark must stay at 0 errors. `tests/unit/test_privacy.py` must pass: Paddock never sends
+The parallel benchmark must stay at 0 errors; CI runs all three on every push once `docs/ci-workflow.yml` is copied to `.github/workflows/ci.yml`.
+`bench/eval.py --check` proves the real-task sites still work; run it with `--tool paddock` (and `--tool
+browser-harness`) and the `claude` CLI before claiming an agent-level improvement. `tests/unit/test_privacy.py` must pass: Paddock never sends
 anything off the machine, so no telemetry, update checks or cloud calls, including in code cherry-picked from upstream
 browser-harness (`git remote add upstream https://github.com/browser-use/browser-harness`).
 

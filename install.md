@@ -18,14 +18,19 @@ print(new_tab("about:blank"))
 PY
 ```
 
-If that prints a tab handle (`tab t1`), register the skill and stop:
+If that prints a tab handle (`tab t1`), make your agent pick paddock and stop:
 
-- Claude Code: a skill named `paddock` whose body is the output of `paddock skill`
-  (`mkdir -p ~/.claude/skills/paddock && paddock skill > ~/.claude/skills/paddock/SKILL.md`).
-- Codex: `mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills/paddock" && paddock skill > "${CODEX_HOME:-$HOME/.codex}/skills/paddock/SKILL.md"`.
-- Cursor and other MCP clients: see `docs/MCP.md`.
+```bash
+paddock setup claude      # or: codex, cursor
+```
 
-Remove an old `browser-harness` or `browser-use` skill if the agent keeps picking it instead.
+It installs the skill, adds a routing rule to the agent's global instructions (so "paddock", "browser harness",
+"use my browser" mean this tool, not Claude in Chrome or the DevTools MCP) and, for Claude Code, a SessionEnd hook
+that tidies the session's tabs. `--dry-run` shows the changes first; `--no-memory` / `--no-hook` skip parts; `--mcp`
+also registers the MCP server; `--alias` adds a `browser-harness` command that runs paddock. Remove an old
+`browser-harness` or `browser-use` skill directory if the agent keeps picking it.
+
+Then open `paddock watch` once: it is where agents' questions and approvals reach you.
 
 ## Recording consent
 
@@ -55,6 +60,12 @@ If Chrome is already running:
 On macOS, `paddock mac-approve` clicks that popup while the first command waits
 (it needs Accessibility permission for the app running the CLI; it says so if missing).
 Details: `paddock guide local-chrome`.
+
+## Background tabs
+
+Agent tabs run in the background, and Chrome slows hidden tabs. `paddock check-throttle` measures it on your Chrome
+and says whether to set `PD_KEEP_ACTIVE=1` (focus emulation on agent tabs) or `PD_TAB_WINDOW=1` (each agent tab in
+its own window).
 
 ## Another browser, no popups
 

@@ -12,7 +12,9 @@ Core code lives in `src/paddock/`:
 - `admin.py` — daemon lifecycle, browser discovery and launch, diagnostics
 - `daemon.py` — the long-lived middleman process between the browser and the agents: one CDP connection, tabs by handle (t1, t2, ...)
 - `helpers.py` — CDP wrapper and core browser primitives auto-imported into the scripts the CLI reads from stdin
-- `run.py` — the `paddock` CLI
+- `run.py` — the `paddock` CLI (cold path, subcommands)
+- `fast.py` / `zygote.py` — the `paddock` entry point and the warm interpreter it hands scripts to
+- `watch.py` — the `paddock watch` dashboard; `setup.py` — `paddock setup`; `checks.py` — `paddock check-throttle`
 
 `SKILL.md` tells agents how to use the harness and CLI.
 `install.md` tells agents how to install it, attach a browser, and troubleshoot.

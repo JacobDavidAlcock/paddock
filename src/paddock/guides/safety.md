@@ -1,0 +1,51 @@
+# Safety: approvals, limits and the journal
+
+Agents act as the person, in their own browser. These settings decide how far they can go. Set them in the
+environment of the agent's shell (or the daemon's, for the daemon-side ones) and run `paddock --reload` after
+changing a daemon setting.
+
+## Approvals (`PD_CONFIRM`, per call)
+
+`click(ref)` checks what the click commits to and asks the person first, through `ask_human()`:
+
+- `payments` (default): buttons that pay, buy, place an order, subscribe, donate or transfer, and submitting a form
+  with card fields.
+- `destructive`: also delete, remove, cancel subscription, close account, unsubscribe.
+- `all`: also every form submit.
+- `off`: never ask.
+
+The person answers in `paddock watch` or with `paddock answer t3 approve|deny [note]`. A denial raises
+`denied-by-person: ... Nothing was clicked.`: stop and tell the user.
+
+## Sites (`PD_DENY`, `PD_ALLOW`, daemon)
+
+Comma-separated hosts; `bank.com` matches its subdomains too, globs work (`*.internal.*`).
+
+- `PD_DENY=bank.com,paypal.com`: agents may not open these.
+- `PD_ALLOW=github.com,linear.app`: agents may open only these.
+
+`goto_url`/`new_tab` to a refused site fail with `blocked-domain` and send nothing. A link that leads there is left
+for about:blank, and the next command reports it once.
+
+## Read-only (`PD_READONLY=1`, daemon)
+
+Agents can look (snapshot, read, screenshots, `js`) but every input event, file upload and DOM change through the
+helpers is refused with `read-only`. `js()` still runs: scripts are trusted code.
+
+## The person can step in
+
+- `paddock watch`: every agent tab live; Take over (pause + bring to front), Pause, Resume, Close.
+- A paused tab refuses agent commands with `tab-paused`; agents should wait and retry.
+- `ask_human("...")` notifies the person (desktop notification; `PD_NOTIFY=0` turns it off) and waits.
+
+## The journal
+
+Every agent action is recorded per tab (`journal()`, `paddock log [t3|all] [-f]`) and appended to a daily file
+under `~/.config/paddock/tmp/journal/` (kept `PD_JOURNAL_DAYS`, default 7; `PD_JOURNAL=0`: memory only). Typed text
+is never recorded, only its length; key presses of single characters show as `(char)`.
+
+## What these protect against
+
+Approvals, pauses and site limits guard against an agent's mistakes: a wrong button, a site it should not touch, a
+step it should have asked about. They are not a wall against a hostile program running as you: anything with your
+user's access to this machine can talk to the daemon directly, as `paddock watch` does.
