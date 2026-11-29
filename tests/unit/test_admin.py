@@ -18,6 +18,9 @@ class FakeSocket:
         self.closed = False
         self.sent = b""
 
+    def settimeout(self, _seconds):
+        pass
+
     def sendall(self, data):
         self.sent += data
 
@@ -147,7 +150,7 @@ def test_health_probes_carry_the_callers_owner(monkeypatch):
     monkeypatch.setenv("PD_OWNER", "agent-7")
     monkeypatch.setattr(admin, "daemon_alive", lambda _name=None: True)
     monkeypatch.setattr(admin.ipc, "connect", lambda _name, timeout: (FakeSocket(), None))
-    monkeypatch.setattr(admin.ipc, "request", lambda _s, _t, req: seen.append(req) or {"result": {}, "page": None})
+    monkeypatch.setattr(admin.ipc, "request", lambda _s, _t, req: seen.append(req) or {"pong": True, "cdp_ok": True, "protocol": admin.ipc.PROTOCOL, "result": {}, "page": None})
 
     admin.ensure_daemon(name="rig")
     admin.require_existing_daemon("rig")

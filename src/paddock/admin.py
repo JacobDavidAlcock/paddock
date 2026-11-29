@@ -6,7 +6,6 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.request
 from pathlib import Path
 
 from . import _ipc as ipc
@@ -387,13 +386,16 @@ def daemon_alive(name=None):
     return ipc.ping(name or NAME, timeout=1.0)
 
 
-def _ping(name=None):
-    """The live daemon's ping reply, or {} when unreachable."""
+def _ping(name=None, health=False):
+    """The live daemon's ping reply, or {} when unreachable. health=True: it also proves its
+    browser connection works (cdp_ok), so a warm call needs this one round trip and nothing else."""
     c = None
     try:
         c, token = ipc.connect(name or NAME, timeout=1.0)
+        if health:
+            c.settimeout(5.0)
         # `keep` tells a provisioned daemon that its clients require it, so it never idle-exits.
-        response = ipc.request(c, token, {"meta": "ping", "owner": ipc.owner(),
+        response = ipc.request(c, token, {"meta": "ping", "owner": ipc.owner(), "health": health,
                                           "keep": os.environ.get("PD_REQUIRE_EXISTING_DAEMON") == "1"})
         return response if isinstance(response, dict) else {}
     except (FileNotFoundError, ConnectionRefusedError, TimeoutError, socket.timeout, OSError, ValueError):
@@ -412,11 +414,11 @@ def daemon_browser_kind(name=None):
     return kind if kind in {"cloud", "cdp", "local"} else None
 
 
-def _restart_if_outdated(name=None, may_restart=True):
+def _restart_if_outdated(name=None, may_restart=True, ping=None):
     """A client on the same protocol just uses the daemon. An older daemon is stopped only
-    when it is a local-Chrome one nobody else uses: a CDP or Cloud daemon would come back
+    when it is a local-Chrome one nobody else uses: a CDP daemon would come back
     on this caller's browser, not its own. A newer daemon is never stopped by an older client."""
-    ping = _ping(name)
+    ping = ping or _ping(name)
     have, kind = ping.get("protocol", 1), ping.get("browser_kind")
     if not ping.get("pong") or have == ipc.PROTOCOL:  # an unanswered ping is no reason to drop a healthy connection
         return False
@@ -438,11 +440,11 @@ def _restart_if_outdated(name=None, may_restart=True):
     )
 
 
-def _check_same_browser(name=None):
+def _check_same_browser(name=None, ping=None):
     """A daemon reached by name must drive the browser PD_CDP_URL/PD_CDP_WS points at."""
     if not (os.environ.get("PD_CDP_WS") or os.environ.get("PD_CDP_URL")):
         return
-    have, want = _ping(name).get("endpoint"), ipc.endpoint_label()
+    have, want = (ping or _ping(name)).get("endpoint"), ipc.endpoint_label()
     if have and have != want:
         raise RuntimeError(
             f"browser-mismatch: daemon {name or NAME!r} drives {have}, but PD_CDP_URL/PD_CDP_WS points at {want}. "
@@ -577,7 +579,7 @@ def run_doctor_fix_snap():
     return 0
 
 
-def _check_cdp_endpoint(name, env):
+def _check_cdp_endpoint(name, env, ping=None):
     """Raise when the caller names a PD_CDP_URL/WS that the live daemon is not attached to.
 
     Without this, two callers sharing a PD_NAME (e.g. 'default') silently drive one
@@ -588,19 +590,11 @@ def _check_cdp_endpoint(name, env):
     want = m.get("PD_CDP_WS") or m.get("PD_CDP_URL")
     if not want:
         return
-    c = None
-    try:
-        c, token = ipc.connect(name or NAME, timeout=1.0)
-        resp = ipc.request(c, token, {"meta": "ping"})
-    except (OSError, ValueError):
-        return
-    finally:
-        if c:
-            c.close()
+    resp = ping or _ping(name)
     cdp = resp.get("cdp") if isinstance(resp, dict) and resp.get("browser_kind") != "cloud" else None
     if not isinstance(cdp, dict) or not isinstance(cdp.get("keys"), list) or not cdp["keys"]:
         return
-    from .daemon import _cdp_keys, _safe_connection_label
+    from ._ipc import _cdp_keys, _safe_connection_label
     if _cdp_keys(want)[0] in cdp["keys"]:
         return
     n, have, asked = name or NAME, str(cdp.get("label") or "<unknown>"), _safe_connection_label(want)
@@ -640,27 +634,21 @@ def ensure_daemon(wait=None, name=None, env=None):
     to a remote browser with a local Chrome daemon."""
     daemon_name = name or NAME
     local = _is_local_chrome_mode(env)
-    if daemon_alive(name):
-        # Stale daemons accept connects AND reply to meta:* (pure Python) even when the
-        # CDP WS to Chrome is dead — probe with a real CDP call and require "result".
-        # Must go through ipc.connect so this works on Windows (TCP loopback) too;
-        # raw AF_UNIX here would fail on every warm call and churn the daemon.
+    info = _ping(name, health=True)
+    if info.get("pong") or daemon_alive(name):  # the second check only on the cold path, when the first failed
+        # Stale daemons accept connects AND reply to pings (pure Python) even when the
+        # CDP WS to Chrome is dead — the health ping makes a real CDP call (cdp_ok).
+        # One round trip on every warm call: it also carries what the checks below need.
         for last in (False, True):
-            try:
-                s, token = ipc.connect(name or NAME, timeout=3.0)
-                try:
-                    resp = ipc.request(s, token, {"method": "Target.getTargets", "params": {}, "owner": ipc.owner()})
-                finally:
-                    s.close()
-            except Exception:
-                resp = {}
-            if isinstance(resp, dict) and "result" in resp:
-                _check_same_browser(name)
-                _check_cdp_endpoint(name, env)
-                if not _restart_if_outdated(name):
+            if info.get("cdp_ok"):
+                _check_same_browser(name, info)
+                _check_cdp_endpoint(name, env, info)
+                if not _restart_if_outdated(name, ping=info):
                     return
                 break
-            if not last: time.sleep(0.5)
+            if not last:
+                time.sleep(0.5)
+                info = _ping(name, health=True)
         else:
             browser_kind = daemon_browser_kind(name)
             if browser_kind in {"cloud", None}:
