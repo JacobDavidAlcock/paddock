@@ -15,6 +15,7 @@ import pytest
 
 from paddock import _ipc as ipc, admin
 
+from .conftest import devtools_endpoint
 from .test_network_idle import _chrome
 
 
@@ -26,11 +27,7 @@ def chrome_ws():
         [_chrome(), "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-port=0", "--no-first-run", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    active_port = profile / "DevToolsActivePort"
-    deadline = time.time() + 30
-    while not active_port.exists() and time.time() < deadline:
-        time.sleep(0.05)
-    port, path = active_port.read_text().split()[:2]
+    port, path = devtools_endpoint(profile)
     yield f"ws://127.0.0.1:{port}{path}"
     chrome.kill()
     shutil.rmtree(home, ignore_errors=True)

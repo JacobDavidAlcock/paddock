@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from conftest import Site, chrome_binary  # noqa: E402
+from conftest import Site, chrome_binary, devtools_endpoint  # noqa: E402
 
 PAGES = {
     "/app": """<!doctype html><title>App</title><h1>Counter</h1><button id=b onclick="n.textContent=+n.textContent+1;
@@ -77,11 +77,7 @@ def chrome_with_extension(tmp_path):
     chrome = subprocess.Popen([binary, "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-port=0",
                                "--no-first-run", f"--load-extension={ext}", f"--disable-extensions-except={ext}", "about:blank"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    active = profile / "DevToolsActivePort"
-    deadline = time.time() + 30
-    while not active.exists() and time.time() < deadline:
-        time.sleep(0.05)
-    port, path = active.read_text().split()[:2]
+    port, path = devtools_endpoint(profile)
     env["PD_CDP_WS"] = f"ws://127.0.0.1:{port}{path}"
     site = Site(PAGES)
     yield env, site, setup.stdout

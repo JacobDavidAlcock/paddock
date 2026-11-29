@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from .conftest import devtools_endpoint
+
 SLOW_S = 3.0
 PAGES = {
     "/plain": "<h1>plain</h1>",
@@ -73,11 +75,7 @@ def harness():
         [_chrome(), "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-port=0", "--no-first-run", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    active_port = profile / "DevToolsActivePort"
-    deadline = time.time() + 30
-    while not active_port.exists() and time.time() < deadline:
-        time.sleep(0.05)
-    port, path = active_port.read_text().split()[:2]
+    port, path = devtools_endpoint(profile)
     env = {**os.environ, "PD_NAME": f"test-{uuid.uuid4().hex[:8]}", "PD_HOME": home,
            "PD_CDP_WS": f"ws://127.0.0.1:{port}{path}"}
     base = f"http://127.0.0.1:{server.server_address[1]}"

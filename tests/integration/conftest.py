@@ -17,6 +17,21 @@ from pathlib import Path
 import pytest
 
 
+def devtools_endpoint(profile, timeout=30):
+    """(port, path) from the DevToolsActivePort a just-launched Chrome writes into `profile`. Windows refuses to
+    read it while Chrome still has it open, and it can be read half-written, so wait for a whole, readable one."""
+    active = Path(profile) / "DevToolsActivePort"
+    deadline = time.time() + timeout
+    while True:
+        try:
+            port, path = active.read_text().split()[:2]
+            return port, path
+        except (OSError, ValueError):
+            if time.time() > deadline:
+                raise
+            time.sleep(0.05)
+
+
 def chrome_binary():
     path = os.environ.get("PD_TEST_CHROME")
     if path:
@@ -65,11 +80,7 @@ def browser(request):
         [chrome_binary(), "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-port=0", "--no-first-run", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    active_port = profile / "DevToolsActivePort"
-    deadline = time.time() + 30
-    while not active_port.exists() and time.time() < deadline:
-        time.sleep(0.05)
-    port, path = active_port.read_text().split()[:2]
+    port, path = devtools_endpoint(profile)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PD_", "BH_", "BU_", "CLAUDE_CODE"))}
     env.update({"PD_NAME": f"test-{uuid.uuid4().hex[:8]}", "PD_HOME": home, "PD_CDP_WS": f"ws://127.0.0.1:{port}{path}"})
 
