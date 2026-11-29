@@ -85,6 +85,13 @@ Commands:
   paddock mac-approve         approve Chrome's macOS remote debugging sheet
   paddock skill               print the paddock skill text
   paddock guide [topic]       list the browser-mechanics guides, or print one
+  paddock setup claude|codex|cursor   install the skill and routing rule so agents pick paddock
+  paddock watch               open the live dashboard: every agent tab, questions waiting for you, activity
+  paddock log [t3|all] [-n N] [-f]   recent agent actions (-f: follow)
+  paddock answer t3 [done|approve|deny] [note]   answer an agent waiting in ask_human()
+  paddock pause t3 | resume t3       stop or let an agent drive a tab
+  paddock release [t3 ...] [--task NAME] [--hook]   close what agents opened, give back the rest
+  paddock check-throttle      measure how much this Chrome slows background agent tabs
   paddock recordings          show recording status and recent sessions
   paddock recordings --latest   print the newest recording directory
   paddock recordings enable   save browser actions locally by default
@@ -118,6 +125,90 @@ def _print_guide(args):
     if topic not in names:
         sys.exit(f"no guide {topic!r}; guides: {', '.join(names)}")
     print(guides.joinpath(f"{topic}.md").read_text(encoding="utf-8"), end="")
+
+
+def _person(req):
+    """A request to the running daemon as the person: pauses and gates do not apply to it."""
+    c, token = _ipc.connect(os.environ.get("PD_NAME", "default"), timeout=2.0)
+    try:
+        c.settimeout(10)
+        r = _ipc.request(c, token, {"owner": "person", "person": True, **req})
+    finally:
+        c.close()
+    if "error" in r:
+        raise RuntimeError(r["error"])
+    return r
+
+
+def _log_line(e):
+    t = time.strftime("%H:%M:%S", time.localtime(e["at"]))
+    what = e["do"].replace("Input.", "").replace("Page.", "").replace("Runtime.", "") + (f"  {e['what']}" if e.get("what") else "")
+    line = f"{t}  {e['tab']:<4} {what}  ({e['ms']} ms)"
+    return line + (f"\n          ✗ {e['error']}" if e.get("error") else "")
+
+
+def _person_cli(cmd, rest):
+    try:
+        if cmd == "release" and "--hook" in rest:  # Claude Code SessionEnd: {"session_id": ...} on stdin
+            import json
+            try:
+                session = json.loads(sys.stdin.read() or "{}").get("session_id")
+            except ValueError:
+                session = None
+            if session:
+                try:
+                    _person({"meta": "release_tabs", "release_owner": session})
+                except (OSError, RuntimeError):
+                    pass  # no daemon, nothing to tidy: a hook must never fail the session
+            return 0
+        if cmd == "release":
+            task = rest[rest.index("--task") + 1] if "--task" in rest else None
+            tabs = [a for a in rest if re.fullmatch(r"t\d+", a)]
+            if not task and not tabs:
+                print(f"usage: {_cli_name()} release [t3 ...] [--task NAME] [--hook]", file=sys.stderr)
+                return 2
+            r = _person({"meta": "release_tabs", "tabs": tabs, **({"task": task} if task else {})})
+            for h, what in r["released"].items():
+                print(f"{h}: {what}")
+            return 0
+        if cmd == "log":
+            n = int(rest[rest.index("-n") + 1]) if "-n" in rest else 20
+            tab = next((a for a in rest if re.fullmatch(r"t\d+", a)), None)
+            seen = set()
+            while True:
+                for e in _person({"meta": "journal", "tab": tab, "limit": n})["journal"]:
+                    key = (e["at"], e["tab"], e["do"])
+                    if key not in seen:
+                        seen.add(key)
+                        print(_log_line(e), flush=True)
+                if "-f" not in rest and "--follow" not in rest:
+                    return 0
+                time.sleep(1)
+        tab = rest[0] if rest and re.fullmatch(r"t\d+", rest[0]) else None
+        if not tab:
+            print(f"usage: {_cli_name()} {cmd} t3" + (" [done|approve|deny] [note]" if cmd == "answer" else ""), file=sys.stderr)
+            return 2
+        if cmd == "answer":
+            answer = rest[1] if len(rest) > 1 and rest[1] in ("done", "approve", "deny") else "done"
+            note = " ".join(rest[2:] if len(rest) > 1 and rest[1] in ("done", "approve", "deny") else rest[1:])
+            ask = next((t.get("ask") for t in _person({"meta": "tabs"})["tabs"] if t["tab"] == tab), None)
+            if not ask:
+                print(f"{tab} is not waiting for you", file=sys.stderr)
+                return 1
+            r = _person({"meta": "answer", "tab": tab, "answer": answer, "note": note, "ask": ask["id"]})
+            print(f"{tab}: {r['answer']} — {ask['message']}")
+            return 0
+        r = _person({"meta": cmd, "tab": tab})
+        print(f"{tab}: {'paused' if r['paused'] else 'resumed'}")
+        return 0
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, ConnectionError):
+        print(f"{_cli_name()}: no paddock daemon is running", file=sys.stderr)
+        return 1
+    except RuntimeError as e:
+        print(f"{_cli_name()}: {e}", file=sys.stderr)
+        return 1
 
 
 def _print_skill():
@@ -193,6 +284,19 @@ def _run(args):
     if args and args[0] == "guide":
         _print_guide(args[1:])
         return
+    if args and args[0] == "setup":
+        from . import setup
+        sys.exit(setup.run_cli(args[1:]))
+    if args and args[0] == "watch":
+        from . import watch
+        port = args[args.index("--port") + 1] if "--port" in args else None
+        watch.serve(port=port, open_browser="--no-open" not in args)
+        return
+    if args and args[0] == "check-throttle":
+        from . import checks
+        sys.exit(checks.run_cli(args[1:]))
+    if args and args[0] in ("log", "answer", "pause", "resume", "release"):
+        sys.exit(_person_cli(args[0], args[1:]))
     if args and args[0] == "recordings":
         rest = args[1:]
         if rest == ["--latest"]:
