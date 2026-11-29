@@ -289,7 +289,7 @@ def sweep_dead_endpoints(min_age=60):
 def cleanup_endpoint(name):  # best-effort; silent if already gone
     p = _sock_path(name) if not IS_WINDOWS else port_path(name)
     try: p.unlink()
-    except FileNotFoundError: pass
+    except OSError: pass  # gone already, or (Windows) a daemon still exiting holds it: it removes its own
 
 
 def _safe_connection_label(url):

@@ -292,3 +292,15 @@ def test_a_5_mb_upload_fits_in_one_request(monkeypatch):
         assert asyncio.run(go()) == {"received": len(payload)}
     finally:
         shutil.rmtree(runtime)
+
+
+def test_cleanup_endpoint_never_raises_when_the_file_is_held(monkeypatch, tmp_path):
+    """On Windows a daemon still exiting holds its port file: removing it fails, and `paddock --reload` must not."""
+    held = tmp_path / "pd-x.port"
+    held.write_text("{}")
+    monkeypatch.setattr(ipc, "IS_WINDOWS", True)
+    monkeypatch.setattr(ipc, "port_path", lambda name: held)
+    def locked(self, *a, **k):
+        raise PermissionError(13, "Access is denied")
+    monkeypatch.setattr(type(held), "unlink", locked)
+    ipc.cleanup_endpoint("x")
