@@ -222,6 +222,8 @@ def _run(args):
 
         sys.exit(video.run_cli(args[1:]))
     if args and args[0] == "--reload":
+        from . import zygote
+        zygote.stop()
         restart_daemon()
         print("daemon stopped — will restart fresh on next call")
         return
@@ -250,6 +252,12 @@ def _run(args):
         # Setup/permission errors are instructions for calling agent
         print(f"{_cli_name()}: {e}", file=sys.stderr)
         sys.exit(1)
+    if not os.environ.get("PD_IN_ZYGOTE"):
+        try:  # the next call skips Python's start-up and imports (zygote.py)
+            from . import zygote
+            zygote.spawn()
+        except Exception:
+            pass
     _install_helper_trace()
     exec(code, globals())
 

@@ -23,12 +23,12 @@ if [ -z "${PD_TMP_DIR:-}" ]; then
 fi
 
 if [ -x "$ROOT/.venv/bin/python" ]; then
-  exec "$ROOT/.venv/bin/python" -m paddock.run "$@"
+  exec "$ROOT/.venv/bin/python" -m paddock.fast "$@"
 fi
 
 if command -v uv >/dev/null 2>&1; then
-  exec uv --directory "$ROOT" run python -m paddock.run "$@"
+  exec uv --directory "$ROOT" run python -m paddock.fast "$@"
 fi
 
 export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -m paddock.run "$@"
+exec python3 -m paddock.fast "$@"

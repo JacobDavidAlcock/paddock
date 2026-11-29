@@ -84,6 +84,7 @@ def main():
     ap.add_argument("--identity", choices=("owner", "subagent", "none"), default="subagent")
     ap.add_argument("--timeout", type=float, default=60)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--max-errors", type=int, default=None, help="exit 1 when more calls than this fail (for CI)")
     a = ap.parse_args()
 
     server = Server(("127.0.0.1", 0), Handler)
@@ -111,7 +112,8 @@ def main():
     def call(i, code, tab=None):
         t = time.monotonic()
         # Paddock: the script continues in its own tab (`paddock t3`). Upstream has no such argument.
-        argv = [sys.executable, "-m", f"{a.module}.run"] + ([tab] if tab and a.module == "paddock" else [])
+        entry = "fast" if a.module == "paddock" else "run"  # paddock: the installed `paddock` entry point (warm zygote)
+        argv = [sys.executable, "-m", f"{a.module}.{entry}"] + ([tab] if tab and a.module == "paddock" else [])
         try:
             out = subprocess.run(argv, input=code, env=agent_env(i),
                                  capture_output=True, text=True, timeout=a.timeout)
@@ -127,6 +129,7 @@ def main():
 
     # Warm the daemon (and Chrome) once so the first agent does not pay for startup alone.
     call(0, "print('{}')")
+    time.sleep(1.5)  # let the zygote the first call started come up
 
     results = []  # (agent, kind, seconds, error or None)
     lock = threading.Lock()
@@ -152,7 +155,8 @@ def main():
         list(pool.map(agent, range(a.agents)))
     wall = time.monotonic() - t0
 
-    subprocess.run([sys.executable, "-c", f"from {a.module}.admin import restart_daemon; restart_daemon()"],
+    stop = "from paddock import zygote; zygote.stop()\n" if a.module == "paddock" else ""
+    subprocess.run([sys.executable, "-c", f"{stop}from {a.module}.admin import restart_daemon; restart_daemon()"],
                    env=env, capture_output=True, timeout=30)
     chrome.kill()
     server.shutdown()
@@ -173,6 +177,8 @@ def main():
         "examples": sorted({r[3] for r in errors})[:5],
     }
     print(json.dumps(summary) if a.json else json.dumps(summary, indent=2))
+    if a.max_errors is not None and len(errors) > a.max_errors:
+        sys.exit(f"{len(errors)} failed calls, more than --max-errors {a.max_errors}")
 
 
 if __name__ == "__main__":

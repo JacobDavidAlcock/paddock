@@ -31,7 +31,7 @@ dependencies = [
 mcp = ["mcp==2.1.1"]
 
 [project.scripts]
-paddock = "paddock.run:main"
+paddock = "paddock.fast:main"
 paddock-mcp = "paddock.mcp_cli:main"
 
 
