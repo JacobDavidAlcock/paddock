@@ -675,10 +675,7 @@ def ensure_daemon(wait=None, name=None, env=None):
     opened_inspect = False
     for _ in range(3):
         e = {**os.environ, **({"PD_NAME": name} if name else {}), **(env or {})}
-        try:
-            stderr_sink = open(ipc.log_path(name or NAME), "ab")
-        except OSError:
-            stderr_sink = subprocess.DEVNULL
+        stderr_sink = subprocess.DEVNULL
         # One spawner per daemon name, for every browser kind: agents starting
         # together share one daemon and one browser connection (one Allow), and two
         # cold callers asking one name for two browsers cannot steal each other's
@@ -696,6 +693,17 @@ def ensure_daemon(wait=None, name=None, env=None):
             if pending_pid:
                 p = None
             else:
+                # Keep the last daemon's log (why it stopped is in there), but only now: a daemon waiting for the
+                # person's Allow is recognised by its log, so it is never moved while one may still be waiting.
+                log = ipc.log_path(name or NAME)
+                try:
+                    os.replace(log, log.with_name(log.name + ".1"))
+                except OSError:
+                    pass
+                try:
+                    stderr_sink = open(log, "ab")
+                except OSError:
+                    pass
                 p = subprocess.Popen(
                     [sys.executable, "-m", "paddock.daemon"],
                     env=e, stdout=subprocess.DEVNULL, stderr=stderr_sink, **ipc.spawn_kwargs(),
