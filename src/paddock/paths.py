@@ -16,11 +16,26 @@ def home_dir() -> Path:
     return (Path.home() / ".config" / "paddock").resolve()
 
 
+def make_private(path: Path) -> None:
+    """Only this user may read or change `path`. On Windows chmod does not do that: a folder outside the
+    profile (C:\\dev\\repo) lets every local user read what it holds, so the ACL is replaced instead."""
+    if sys.platform != "win32":
+        os.chmod(path, 0o700 if path.is_dir() else 0o600)
+        return
+    import getpass, subprocess
+    user = f"{os.environ.get('USERDOMAIN', '')}\\{getpass.getuser()}".lstrip("\\")
+    subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:{'(OI)(CI)F' if path.is_dir() else 'F'}"],
+                   capture_output=True, check=True)
+
+
 def ensure_private_dir(path: Path) -> Path:
     existed = path.exists()
     path.mkdir(parents=True, exist_ok=True)
-    if not existed and sys.platform != "win32":
-        os.chmod(path, 0o700)
+    if not existed:
+        try:
+            make_private(path)
+        except Exception:
+            pass  # best effort: paddock's own dirs sit in the user's profile, private already on Windows
     return path
 
 

@@ -4,6 +4,8 @@ import io
 import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -67,7 +69,13 @@ def test_output_redaction(envfile):
 def test_secrets_init_creates_a_private_file_and_ignores_it(tmp_path):
     (tmp_path / ".gitignore").write_text("node_modules/\n")
     f, made, added = logins.init(tmp_path)
-    assert made and f == tmp_path / ".paddock" / ".env" and stat.S_IMODE(f.stat().st_mode) == 0o600
+    assert made and f == tmp_path / ".paddock" / ".env"
+    if sys.platform == "win32":  # mode bits mean nothing there: only this user is on the ACL, nothing inherited
+        acl = subprocess.run(["icacls", str(f)], capture_output=True, text=True).stdout
+        [ace] = acl.split(str(f), 1)[1].split("Successfully")[0].split()
+        assert ace.endswith(f"\\{os.environ['USERNAME']}:(F)")
+    else:
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600
     assert ".paddock/.env" in (tmp_path / ".gitignore").read_text() and "node_modules/" in (tmp_path / ".gitignore").read_text()
     assert logins.init(tmp_path)[1:] == (False, [])
 

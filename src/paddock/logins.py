@@ -14,6 +14,7 @@ The file is found from the script's working directory upwards (stopping at the h
 ~/.config/paddock/logins.env; PD_SECRETS_FILE names one explicitly."""
 import base64, hashlib, hmac, os, re, struct, subprocess, sys, time
 from pathlib import Path
+from . import paths
 
 NAMES = (".paddock/.env", "paddock.env")
 ALIASES = {"username": "username", "user": "username", "email": "username", "login": "username",
@@ -47,7 +48,6 @@ def find_file(start=None):
                 return d / name
         if d == home or (d / ".git").exists():  # never above the repository (or home): no file planted in /tmp
             break
-    from . import paths
     p = paths.home_dir() / "logins.env"  # logins for every repository
     return p if p.is_file() else None
 
@@ -203,6 +203,8 @@ def init(where=None):
         f.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
+            if sys.platform == "win32":
+                paths.make_private(f)  # 0o600 means nothing there: an ACL, before a secret is written
             out.write(TEMPLATE)
     ignore = root / ".gitignore"
     lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
