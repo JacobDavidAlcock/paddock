@@ -1,0 +1,30 @@
+# GitHub Actions workflow for Paddock. Copy this file to .github/workflows/ci.yml
+# (it lives here because the token that pushed it lacked the "workflow" scope).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PD_NOTIFY: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Chrome for the tests
+        # The runner's Chrome; Ubuntu 24.04 blocks its sandbox for unprivileged users, and these
+        # are throwaway profiles on local test pages, so the tests run it with --no-sandbox.
+        run: |
+          printf '#!/bin/sh\nexec /usr/bin/google-chrome --no-sandbox "$@"\n' > "$RUNNER_TEMP/chrome"
+          chmod +x "$RUNNER_TEMP/chrome"
+          echo "PD_TEST_CHROME=$RUNNER_TEMP/chrome" >> "$GITHUB_ENV"
+      - name: Unit tests
+        run: uv run --python 3.12 --with pytest --with mcp==2.1.1 python -m pytest tests/unit -q
+      - name: Live browser tests
+        run: uv run --python 3.12 --with pytest python -m pytest tests/integration -q
+      - name: 8 agents in parallel must never collide
+        run: uv run --python 3.12 python bench/parallel.py --agents 8 --rounds 5 --identity subagent --max-errors 0
