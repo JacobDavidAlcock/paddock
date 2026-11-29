@@ -149,9 +149,12 @@ TRANSIENT_ERRORS = ("Execution context was destroyed", "Cannot find context with
 TRANSIENT_RETRIES = 3
 BROWSER_DOMAINS = ("Browser.", "SystemInfo.")  # browser-wide CDP domains: sent without a tab session
 JOURNAL_BUF = 200  # actions remembered per tab for `paddock log` and `paddock watch`
+REPLAY = os.environ.get("PD_REPLAY") != "0"  # record agent tabs (rrweb, in the isolated world) for `paddock replay`
+REPLAY_DAYS = float(os.environ.get("PD_REPLAY_DAYS", 3))
+REPLAY_EVERY = 1.5  # seconds between collections of each active tab's recorded events
 JOURNAL_DAYS = float(os.environ.get("PD_JOURNAL_DAYS", 7))  # days of journal files kept on disk
 # Requests that only read harness state: not actions, so not journaled.
-QUIET = {"ping", "drain_events", "pending_dialog", "network", "session", "current_tab", "journal", "thumb", "tabs",
+QUIET = {"ping", "trail", "network_log", "console", "drain_events", "pending_dialog", "network", "session", "current_tab", "journal", "thumb", "tabs",
          "ask_status", "frames", "responses", "contexts", "connection_status", "iframe_target"}
 # PD_READONLY=1: agents may look but not act. js() is trusted code and still runs.
 READONLY_METHODS = {"Page.handleJavaScriptDialog", "DOM.setFileInputFiles", "DOM.setAttributeValue", "DOM.setAttributesAsText", "DOM.setNodeValue",
@@ -524,6 +527,12 @@ class Tab:
     frames: dict = field(default_factory=dict)  # child session of a cross-site iframe -> {"frame": "f1", "target": id}
     next_frame: int = 1
     child_worlds: dict = field(default_factory=dict)  # child session -> its isolated world
+    name: str | None = None  # new_tab(name="checkout"): a handle an agent can remember, `paddock @checkout`
+    trail: list = field(default_factory=list)  # the agent's steps as stable descriptions, for `paddock save`
+    requests: dict = field(default_factory=dict)  # requestId -> request record, the newest 500 (network_log())
+    console: bool = False  # console_log(): Runtime is enabled on this tab only while an agent captures it
+    console_msgs: deque = field(default_factory=lambda: deque(maxlen=500))
+    replay_doc: int = -1  # the document (doc) the replay recorder runs in; another one means install it again
 
     def watched(self):
         now = time.time()
@@ -582,7 +591,7 @@ class Daemon:
         if not h:
             raise RuntimeError("no-tab: this script has no tab. Start it with new_tab(url), or use_tab('t3') / "
                                "`paddock t3 <<'PY'` to continue in a tab you opened earlier. list_tabs() shows them.")
-        t = self.tabs.get(h) or (self.tabs.get(self.by_target[h]) if h in self.by_target else None)
+        t = self.tabs.get(h) or (self.tabs.get(self.by_target[h]) if h in self.by_target else None) or self._named(h)
         if t is None:
             raise RuntimeError(f"tab-unknown: there is no tab {h!r}. Nothing was sent. list_tabs() shows the open tabs.")
         if t.gone:
@@ -601,6 +610,11 @@ class Daemon:
             t.held = True
             self._save()
         return t
+
+    def _named(self, name):
+        """The open tab an agent named `name` (new_tab(url, name=...)), or None."""
+        name = str(name or "").lstrip("@")
+        return next((t for t in self.tabs.values() if t.name == name and not t.gone), None) if name else None
 
     def _gone(self, t, why):
         url = self.info.get(t.target, {}).get("url", "")
@@ -621,7 +635,7 @@ class Daemon:
         self._save()
 
     def _save(self):
-        keep = ("held", "created", "mark", "label", "task", "owner", "context", "context_id")
+        keep = ("held", "created", "mark", "label", "task", "owner", "context", "context_id", "name")
         state = {"next": self.next_handle, "owners": self.owner_tab, "contexts": self.contexts,
                  "tabs": {h: {"target": t.target, **{k: getattr(t, k) for k in keep}}
                           for h, t in self.tabs.items() if not t.gone and (t.held or t.mark)}}
@@ -642,7 +656,7 @@ class Daemon:
                     self.tabs[h] = Tab(h, saved["target"], held=bool(saved.get("held")), created=bool(saved.get("created")),
                                        mark=saved.get("mark") if saved.get("mark") in MARKS else None, label=saved.get("label"),
                                        task=saved.get("task"), owner=saved.get("owner"), context=saved.get("context"),
-                                       context_id=saved.get("context_id"))
+                                       context_id=saved.get("context_id"), name=saved.get("name"))
                     self.by_target[saved["target"]] = h
             self.owner_tab = {o: h for o, h in (state.get("owners") or {}).items() if h in self.tabs}
             self.contexts = {str(k): str(v) for k, v in (state.get("contexts") or {}).items()}
@@ -810,11 +824,44 @@ class Daemon:
                 t.blocked = why.replace("Nothing was sent.", "The page was left.")  # a link led there: go back to blank
                 asyncio.get_running_loop().create_task(_silent(self.cdp.send_raw(
                     "Page.navigate", {"url": "about:blank"}, session_id=session_id)))
-        elif method == "Network.responseReceived" and session_id == t.session \
+        if session_id == t.session and method in ("Network.requestWillBeSent", "Network.responseReceived",
+                                                  "Network.loadingFinished", "Network.loadingFailed"):
+            self._note_request(t, method, params)
+        if session_id == t.session and t.console and method in ("Runtime.consoleAPICalled", "Runtime.exceptionThrown"):
+            if method == "Runtime.consoleAPICalled":
+                text = " ".join(str(a.get("value", a.get("description", a.get("type", "")))) for a in params.get("args", []))
+                t.console_msgs.append({"level": params.get("type"), "text": _clip(text, 500), "at": time.time()})
+            else:
+                d = params.get("exceptionDetails") or {}
+                t.console_msgs.append({"level": "exception", "text": _clip((d.get("exception") or {}).get("description")
+                                                                          or d.get("text", ""), 500), "at": time.time()})
+        if method == "Network.responseReceived" and session_id == t.session \
                 and params.get("type") in ("XHR", "Fetch", "Document"):
             r = params.get("response") or {}
             t.responses.append({"id": params.get("requestId"), "url": r.get("url", ""), "status": r.get("status"),
                                 "type": params.get("type"), "mime": r.get("mimeType", ""), "at": time.time()})
+
+    def _note_request(self, t, method, p):
+        """The tab's recent requests (network_log()): url, method, type, status, size, time, failure."""
+        rid = p.get("requestId")
+        if method == "Network.requestWillBeSent":
+            req = p.get("request") or {}
+            t.requests[rid] = {"url": req.get("url", ""), "method": req.get("method"), "type": p.get("type"),
+                               "start": p.get("timestamp"), "at": time.time()}
+            if len(t.requests) > 500:
+                del t.requests[next(iter(t.requests))]
+            return
+        r = t.requests.get(rid)
+        if r is None:
+            return
+        if method == "Network.responseReceived":
+            resp = p.get("response") or {}
+            r.update(status=resp.get("status"), mime=resp.get("mimeType"), cached=bool(resp.get("fromDiskCache")))
+        elif method == "Network.loadingFinished":
+            r.update(bytes=p.get("encodedDataLength"), ms=round((p.get("timestamp", 0) - (r.get("start") or 0)) * 1000))
+        else:
+            r.update(error=p.get("errorText") or ("canceled" if p.get("canceled") else "failed"),
+                     ms=round((p.get("timestamp", 0) - (r.get("start") or 0)) * 1000))
 
     def _target_event(self, method, p):
         info = p.get("targetInfo") or {}
@@ -899,6 +946,54 @@ class Daemon:
         self._load({t["targetId"] for t in targets if t["type"] == "page"})
         self._open_journal()
         log("connected")
+
+    async def replay_pump(self):
+        """Every REPLAY_EVERY s, for each agent tab driven in the last 10 minutes: make sure the rrweb recorder runs in
+        its isolated world (once per document), and append what it recorded to today's replay file for the tab."""
+        if not REPLAY:
+            return
+        from importlib import resources
+        recorder = resources.files("paddock").joinpath("vendor/rrweb/record.min.js").read_text(encoding="utf-8")
+        install = (recorder + ";\nif (!window.__pdstop) { window.__pdrr = []; window.__pdstop = rrwebRecord({"
+                   "emit: e => window.__pdrr.push(e), maskAllInputs: true, recordCanvas: false,"
+                   "sampling: {mousemove: 200, scroll: 200, input: 'last'}}); } true")
+        try:
+            d = paths.ensure_private_dir(paths.tmp_dir() / "replays")
+            cutoff = time.time() - REPLAY_DAYS * 86400
+            for f in d.glob("*/*.jsonl"):
+                if f.stat().st_mtime < cutoff:
+                    f.unlink()
+        except OSError as e:
+            log(f"replays: {e}")
+            return
+        while True:
+            await asyncio.sleep(REPLAY_EVERY)
+            now = time.time()
+            for t in list(self.tabs.values()):
+                if t.gone or not t.held or not t.session or t.paused or now - t.seen > 600:
+                    continue
+                try:
+                    ctx = await self._world(t, t.session)
+                    if t.replay_doc != t.doc:
+                        await asyncio.wait_for(self.cdp.send_raw("Runtime.evaluate", {"expression": install, "contextId": ctx},
+                                                                 session_id=t.session), timeout=5)
+                        t.replay_doc = t.doc
+                    r = await asyncio.wait_for(self.cdp.send_raw("Runtime.evaluate", {
+                        "expression": "window.__pdrr ? JSON.stringify(window.__pdrr.splice(0)) : 'missing'", "contextId": ctx,
+                        "returnByValue": True}, session_id=t.session), timeout=5)
+                    events = (r.get("result") or {}).get("value") or "[]"
+                    if events == "missing":  # a new world (re-attached session): install the recorder again
+                        t.replay_doc = -1
+                        continue
+                    if events != "[]":
+                        day = paths.ensure_private_dir(d / time.strftime("%Y-%m-%d"))
+                        with open(day / f"{t.handle}-{t.target[:8]}.jsonl", "a", encoding="utf-8") as out:
+                            for e in json.loads(events):
+                                out.write(json.dumps(e, separators=(",", ":")) + "\n")
+                except Exception as e:  # a navigation mid-collection, a closed tab: the next round catches up
+                    if "Cannot find context" in str(e) or "context" in str(e).lower():
+                        t.world, t.replay_doc = None, -1
+                    continue
 
     def _open_journal(self):
         """Daily JSONL files of every agent action, kept PD_JOURNAL_DAYS days. PD_JOURNAL=0: memory only."""
@@ -1023,6 +1118,8 @@ class Daemon:
     def _tab_view(self, t, req):
         info = self.info.get(t.target, {})
         view = {"tab": t.handle, "url": info.get("url", ""), "title": info.get("title", "")}
+        if t.name:
+            view["name"] = t.name
         if t.held:
             view["held"] = True
         if t.mark:
@@ -1038,10 +1135,19 @@ class Daemon:
             view["ask"] = {k: t.ask[k] for k in ("id", "kind", "message")}
         if req.get("tab") == t.handle:
             view["current"] = True
+        if req.get("targets"):  # the person's tools (the Chrome extension) map tabs to Chrome's own tab ids
+            view["target"] = t.target
         return view
 
     async def _meta(self, meta, req):
         if meta == "new_tab":
+            name = req.get("name")
+            if name is not None and not re.fullmatch(r"[A-Za-z][\w-]{0,31}", str(name)) or re.fullmatch(r"t\d+", str(name or "")):
+                return {"error": f"bad-name: {name!r}: use letters, digits, - and _, starting with a letter (not t<number>)"}
+            if name and (named := self._named(name)):  # get-or-create: an agent that lost its handle finds its tab again
+                self._resolve({"tab": named.handle})
+                await self._session(named)
+                return {"tab": named.handle, "target_id": named.target, "existing": True}
             cur = self.tabs.get(req.get("tab") or "")
             if req.get("reuse") and cur and not cur.gone and cur.created and is_blank(self.info.get(cur.target, {}).get("url", "-")):
                 t = cur
@@ -1056,15 +1162,15 @@ class Daemon:
                 tid = (await self.cdp.send_raw("Target.createTarget", create))["targetId"]
                 self.info.setdefault(tid, {"targetId": tid, "type": "page", "url": "about:blank", "title": ""})
                 t = self._register(tid, held=True, created=True, label=req.get("label"), task=req.get("task"),
-                                   owner=req.get("owner"), context=ctx, context_id=ctx_id)
+                                   owner=req.get("owner"), context=ctx, context_id=ctx_id, name=name or None)
             await self._session(t)
             if req.get("owner_explicit"):
                 self.owner_tab[req.get("owner")] = t.handle
                 self._save()
             return {"tab": t.handle, "target_id": t.target}
         if meta == "use_tab":
-            want = req.get("use") or ""
-            h = want if want in self.tabs else self.by_target.get(want)
+            want = str(req.get("use") or "")
+            h = want if want in self.tabs else self.by_target.get(want) or getattr(self._named(want), "handle", None)
             if h is None and want and not re.fullmatch(r"t\d+", want):
                 try:  # a raw targetId of a tab the daemon has not handed out yet
                     info = (await self.cdp.send_raw("Target.getTargetInfo", {"targetId": want}))["targetInfo"]
@@ -1201,6 +1307,31 @@ class Daemon:
             match = str(req.get("match") or "")
             hits = [r for r in reversed(t.responses) if match in r["url"]]
             return {"responses": hits[:max(1, min(int(req.get("limit") or 10), 200))]}
+        if meta == "trail":  # the agent's steps on this tab, for `paddock save`
+            if req.get("add"):
+                t.trail.append({**req["add"], "at": round(time.time(), 3)})
+                del t.trail[:-500]
+                return {"steps": len(t.trail)}
+            if req.get("clear"):
+                t.trail.clear()
+            return {"trail": list(t.trail), "url": self.info.get(t.target, {}).get("url", "")}
+        if meta == "network_log":
+            match, failed = str(req.get("match") or ""), bool(req.get("failed"))
+            rows = [{k: v for k, v in r.items() if k not in ("start", "at")} for r in t.requests.values()
+                    if match in r["url"] and (not failed or r.get("error") or (r.get("status") or 0) >= 400)]
+            return {"requests": rows[-max(1, min(int(req.get("limit") or 50), 500)):]}
+        if meta == "console":
+            sid = await self._session(t)
+            if req.get("on") and not t.console:
+                t.console = True
+                await self.cdp.send_raw("Runtime.enable", session_id=sid)
+            elif req.get("on") is False and t.console:
+                t.console = False
+                await _silent(self.cdp.send_raw("Runtime.disable", session_id=sid))
+            out = list(t.console_msgs)
+            if req.get("clear", True):
+                t.console_msgs.clear()
+            return {"messages": out, "capturing": t.console}
         if meta == "frames":
             return {"frames": [{"frame": f["frame"], "session": sid, "target": f["target"],
                                 "url": self.info.get(f["target"], {}).get("url", "")} for sid, f in t.frames.items()]}
@@ -1376,6 +1507,7 @@ async def serve(d):
 
     tasks = {asyncio.create_task(ipc.serve(NAME, _ipc_handler(d))), asyncio.create_task(d.stop.wait()),
              asyncio.create_task(sweeper()), asyncio.create_task(_watch_cdp(d))}
+    replays = asyncio.create_task(_silent(d.replay_pump()))  # best effort: never ends the daemon
     if owner := _owner_pid():
         tasks.add(asyncio.create_task(_watch_owner(d, owner)))
     _stop_on_signals(d)
@@ -1386,6 +1518,7 @@ async def serve(d):
         for t in done:
             t.result()  # surfaces a serve crash
     finally:
+        replays.cancel()
         for t in tasks:
             t.cancel()
             try: await t

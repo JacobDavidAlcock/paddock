@@ -63,7 +63,7 @@ def test_new_tab_returns_the_handle_other_tools_take(monkeypatch):
     assert result.content[0].text == '{"tab": "t4"}'
     tools = asyncio.run(mcp_server.SERVER.list_tools())
     takes_tab = {t.name for t in tools if "tab" in (t.input_schema or {}).get("properties", {})}
-    assert {"browser_snapshot", "browser_click_ref", "browser_js", "browser_goto"} <= takes_tab
+    assert {"browser_snapshot", "browser_click_ref", "browser_js", "browser_goto", "browser_login", "browser_run_workflow"} <= takes_tab
 
 
 def test_prints_inside_a_tool_go_to_stderr_never_the_protocol(monkeypatch, capsys):

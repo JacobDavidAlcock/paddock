@@ -189,7 +189,14 @@ def _is_illegal_return_error(exc):
 
 # --- navigation / page ---
 def goto_url(url):
-    r = cdp("Page.navigate", url=url)
+    with _Step() as top:
+        r = cdp("Page.navigate", url=url)
+        if top:
+            _record({"do": "goto", "url": url})
+    return _goto_skills(url, r)
+
+
+def _goto_skills(url, r):
     if os.environ.get("PD_DOMAIN_SKILLS") != "1":
         return r
     d = (AGENT_WORKSPACE / "domain-skills" / (urlparse(url).hostname or "").removeprefix("www.").split(".")[0])
@@ -251,11 +258,14 @@ def click_at_xy(x, y, button="left", clicks=1):
 def type_text(text, keys=False):
     """Type into the focused element. Default: one insertText (fast; frameworks see real input events).
     keys=True: a real keydown/keypress/keyup per character, for pages that listen to keystrokes."""
-    if not keys:
-        cdp("Input.insertText", text=text)
-        return
-    for ch in text:
-        press_key(ch)
+    with _Step() as top:
+        if not keys:
+            cdp("Input.insertText", text=text)
+        else:
+            for ch in text:
+                press_key(ch)
+        if top:
+            _record({"do": "type", "text": text})
 
 _SELECT_ALL_MODIFIER = None
 def _select_all_modifier():
@@ -354,6 +364,14 @@ def _printable_key(char):
 
 
 def press_key(key, modifiers=0):
+    """Press a key: "Enter", "Tab", "ArrowDown", "a". Modifiers bitfield: 1=Alt, 2=Ctrl, 4=Meta(Cmd), 8=Shift."""
+    with _Step() as top:
+        _press_key(key, modifiers)
+        if top:
+            _record({"do": "press", "key": key, **({"modifiers": modifiers} if modifiers else {})})
+
+
+def _press_key(key, modifiers=0):
     """Modifiers bitfield: 1=Alt, 2=Ctrl, 4=Meta(Cmd), 8=Shift.
 
     Named keys (Enter, Tab, Arrow*, Backspace, ...) and printable characters alike
@@ -389,9 +407,47 @@ def scroll(x, y, dy=-300, dx=0):
 
 
 # --- visual ---
-def capture_screenshot(path=None, full=False, max_dim=None):
+_BOXES_JS = r"""(() => {
+const S = window.__pd; if (!S || !S.last) return [];
+const out = [];
+for (const line of S.last) {
+  const m = /^\[(r\d+)\]/.exec(line); if (!m) continue;
+  const e = S.refs.get(m[1]) && S.refs.get(m[1]).deref(); if (!e || !e.isConnected || e.ownerDocument !== document) continue;
+  const r = e.getBoundingClientRect();
+  if (r.width < 1 || r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) continue;
+  out.push([m[1], r.left, r.top, r.width, r.height]);
+}
+return {boxes: out, dpr: devicePixelRatio};
+})()"""
+
+
+def _annotate(path):
+    """Draw each ref from the last snapshot onto the screenshot (after capture: the page sees nothing)."""
+    if not (_runtime_evaluate("!!(window.__pd && window.__pd.last)") or False):
+        snapshot()
+    found = _runtime_evaluate(_BOXES_JS) or {}
+    from PIL import Image, ImageDraw, ImageFont
+    img = Image.open(path).convert("RGB")
+    draw = ImageDraw.Draw(img)
+    dpr = found.get("dpr") or 1
+    try:
+        font = ImageFont.load_default(size=int(11 * dpr))
+    except TypeError:  # Pillow before 10.1
+        font = ImageFont.load_default()
+    for ref, x, y, w, h in found.get("boxes", []):
+        x, y, w, h = (v * dpr for v in (x, y, w, h))
+        draw.rectangle([x, y, x + w, y + h], outline=(236, 72, 153), width=max(1, int(dpr)))
+        tw = draw.textlength(ref, font=font) + 6 * dpr
+        draw.rectangle([x, y - 14 * dpr, x + tw, y], fill=(236, 72, 153))
+        draw.text((x + 3 * dpr, y - 13 * dpr), ref, fill="white", font=font)
+    img.save(path)
+
+
+def capture_screenshot(path=None, full=False, max_dim=None, annotate=False):
     """Save a PNG of the current viewport. Set max_dim=1800 on a 2× display to
-    keep the file under the 2000px-per-side limit some image-aware LLMs enforce."""
+    keep the file under the 2000px-per-side limit some image-aware LLMs enforce.
+    annotate=True draws each snapshot ref ([r12]) on the image: for pages you must see (canvas, maps,
+    dense layouts), then click("r12") what you saw. Drawn on the file, never on the page."""
     path = path or str(ipc._TMP / f"shot-{_TAB.get() or OWNER}.png")  # per tab: parallel agents never overwrite each other
     try:
         r = cdp(
@@ -405,6 +461,8 @@ def capture_screenshot(path=None, full=False, max_dim=None):
             f"Page.captureScreenshot timed out after {SCREENSHOT_IPC_RESPONSE_TIMEOUT_SECONDS:g}s"
         ) from e
     open(path, "wb").write(base64.b64decode(r["data"]))
+    if annotate:
+        _annotate(path)
     if max_dim:
         from PIL import Image
         img = Image.open(path)
@@ -417,7 +475,7 @@ def capture_screenshot(path=None, full=False, max_dim=None):
 # --- snapshot: the page as compact text, with refs to act on ---
 # Runs in the harness's isolated world, so the refs it keeps (window.__pd there) are invisible to the page.
 # Same-site iframes are walked in place; cross-site iframes get their own pass (snapshot() below).
-_SNAPSHOT_JS = r"""((limit, diff, prefix) => {
+_SNAPSHOT_JS = r"""((limit, diff, prefix, within, viewport) => {
 const S = window.__pd || (window.__pd = {refs: new Map(), ids: new WeakMap(), n: 0, last: null});
 const ROLES = new Set(["button","link","checkbox","radio","tab","menuitem","menuitemcheckbox","menuitemradio","option",
   "switch","textbox","combobox","searchbox","slider","spinbutton","treeitem","listbox"]);
@@ -445,7 +503,10 @@ const roleOf = e => {
 const nameOf = e => {
   const by = e.getAttribute("aria-labelledby"), doc = e.ownerDocument;
   const labelled = by && by.split(/\s+/).map(id => doc.getElementById(id)).filter(Boolean).map(n => n.innerText).join(" ");
-  const label = e.labels && e.labels.length ? e.labels[0].innerText : "";
+  // A label wrapping its control would otherwise include the control's own text (a select's options).
+  const own = l => [...l.childNodes].filter(n => !(n.nodeType === 1 && (n === e || n.contains(e) || /^(SELECT|TEXTAREA|INPUT)$/.test(n.tagName))))
+    .map(n => n.nodeType === 1 ? n.innerText : n.textContent).join(" ");
+  const label = e.labels && e.labels.length ? own(e.labels[0]) : "";
   const img = e.querySelector && e.querySelector("img[alt]");
   return clip(e.getAttribute("aria-label") || labelled || label || e.getAttribute("placeholder") || e.getAttribute("title")
     || e.getAttribute("alt") || (e.tagName === "INPUT" && ["button","submit","reset"].includes(e.type) ? e.value : "")
@@ -454,6 +515,7 @@ const nameOf = e => {
 const visible = e => {
   const r = e.getBoundingClientRect();
   if (r.width < 1 || r.height < 1) return false;
+  if (viewport && e.ownerDocument === document && (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth)) return false;
   return e.checkVisibility ? e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) : getComputedStyle(e).visibility !== "hidden";
 };
 const lines = [];
@@ -482,7 +544,7 @@ const visit = root => {
     let line = "[" + prefix + id + "] " + role + ' "' + nameOf(e) + '"';
     if (role === "textbox" || role === "searchbox" || role === "combobox" || role === "slider" || role === "spinbutton") {
       const v = e.tagName === "SELECT" ? (e.selectedOptions[0] ? e.selectedOptions[0].text : "") : e.isContentEditable ? e.innerText : e.value;
-      if (v) line += " = " + JSON.stringify(e.type === "password" ? "•••" : clip(v, 60));
+      if (v) line += " = " + JSON.stringify(e.type === "password" || /one-time-code/.test(e.autocomplete || "") ? "•••" : clip(v, 60));
     }
     const state = [];
     if (e.checked || e.getAttribute("aria-checked") === "true") state.push("checked");
@@ -493,7 +555,9 @@ const visit = root => {
     lines.push(line);
   }
 };
-visit(document.body || document.documentElement);
+const root = within ? document.querySelector(within) : (document.body || document.documentElement);
+if (!root) return "(no element matches " + JSON.stringify(within) + ")";
+visit(root);
 if (more) lines.push("… " + more + " more: snapshot(limit=" + (limit * 2) + ")");
 const prev = S.last;
 S.last = lines;
@@ -582,16 +646,19 @@ def _frame(fid):
     return f
 
 
-def snapshot(diff=False, limit=300):
+def snapshot(diff=False, limit=300, within=None, viewport=False):
     """The page as compact text: one line per visible interactive element, `[r12] button "Save"`,
     plus h1-h3 headings; cross-site iframes follow as `frame f1 <host>` with refs like `f1:r3`.
     Act with click("r12"), fill("r7", "text"), select("r3", "UK").
-    diff=True returns only the lines that changed since the last snapshot of this page."""
-    out = _runtime_evaluate(f"{_SNAPSHOT_JS}({int(limit)}, {json.dumps(bool(diff))}, '')", retry=True)
+    diff=True: only the lines that changed since the last snapshot of this page.
+    within="#results": only inside the first element matching that CSS selector.
+    viewport=True: only what is on screen now (scroll to see more)."""
+    args = f"{int(limit)}, {json.dumps(bool(diff))}, {{prefix}}, {json.dumps(within)}, {json.dumps(bool(viewport))}"
+    out = _runtime_evaluate(f"{_SNAPSHOT_JS}({args.format(prefix=json.dumps(''))})", retry=True)
     parts = [out] if out else []
-    for f in _frames():
+    for f in ([] if within else _frames()):
         try:
-            lines = _runtime_evaluate(f"{_SNAPSHOT_JS}({int(limit)}, {json.dumps(bool(diff))}, {json.dumps(f['frame'] + ':')})",
+            lines = _runtime_evaluate(f"{_SNAPSHOT_JS}({args.format(prefix=json.dumps(f['frame'] + ':'))})",
                                       session_id=f["session"], frame=f["target"])
         except RuntimeError:
             continue  # the frame went away while we looked
@@ -665,6 +732,15 @@ def click(ref, button="left", clicks=1, observe=True, timeout=5.0):
     still and not covered (up to `timeout` s), scroll it into view, then a real mouse click at its center.
     Returns what changed on the page (observe=False: nothing). Clicks that pay need the person's
     approval (PD_CONFIRM, see ask_human)."""
+    with _Step() as top:
+        target = _describe(ref) if top else None
+        out = _click(ref, button, clicks, observe, timeout)
+        if top and target:
+            _record({"do": "click", "target": target})
+        return out
+
+
+def _click(ref, button, clicks, observe, timeout):
     r = _point(ref, timeout)
     if _approve(r, ref):  # the person took time to answer: the page may have moved, so measure again
         again = _point(ref, timeout)
@@ -689,19 +765,29 @@ def click(ref, button="left", clicks=1, observe=True, timeout=5.0):
 def fill(ref, text):
     """Replace the value of input/textarea/contenteditable `ref` with `text` (select all + one insertText,
     which frameworks see as real input). Returns the value the page kept."""
-    if ":" in ref:  # a cross-site iframe: a real click gives its frame the focus keystrokes go to
-        click(ref, observe=False)
-    _ref(ref, "focus")
-    if text:
-        cdp("Input.insertText", text=text)
-    else:
-        press_key("Delete")
-    return _ref(ref, "value")[0]["value"]
+    with _Step() as top:
+        target = _describe(ref) if top else None
+        if ":" in ref:  # a cross-site iframe: a real click gives its frame the focus keystrokes go to
+            click(ref, observe=False)
+        _ref(ref, "focus")
+        if text:
+            cdp("Input.insertText", text=text)
+        else:
+            press_key("Delete")
+        kept = _ref(ref, "value")[0]["value"]
+        if top and target:
+            _record({"do": "fill", "target": target, "text": text})
+        return kept
 
 
 def select(ref, option):
     """Choose `option` (its visible text or value) in <select> `ref`. Returns the chosen option's text."""
-    return _ref(ref, "select", option)[0]["value"]
+    with _Step() as top:
+        target = _describe(ref) if top else None
+        chosen = _ref(ref, "select", option)[0]["value"]
+        if top and target:
+            _record({"do": "select", "target": target, "option": chosen})
+        return chosen
 
 
 # --- reading: the page's content and data, not just its controls ---
@@ -836,6 +922,255 @@ def journal(tab=None, limit=20):
     return _send(req)["journal"]
 
 
+
+# --- recording the agent's steps, for saved workflows ---
+_DEPTH = contextvars.ContextVar("paddock_step_depth", default=0)  # per call: MCP tool calls can run concurrently
+
+
+class _Step:
+    """Marks a public helper call. Only the agent's own calls (depth 1) are recorded, not calls a helper makes."""
+
+    def __enter__(self):
+        self._token = _DEPTH.set(_DEPTH.get() + 1)
+        return _DEPTH.get() == 1
+
+    def __exit__(self, *exc):
+        _DEPTH.reset(self._token)
+        return False
+
+
+def _record(step):
+    if not _TAB.get():
+        return
+    try:
+        _send({"meta": "trail", "add": step})
+    except Exception:
+        pass  # a step the trail missed must never fail the action itself
+
+
+def _describe(ref):
+    """{role, name, nth, frame} of `ref` from the last snapshot: how a replay finds it again."""
+    from .workflow import parse, nth_of
+    fid, _, local = ref.rpartition(":")
+    f = _frame(fid) if fid else None
+    # nth counts across the whole page, as a replay's locate() does, even when the agent's last snapshot was scoped
+    # (within=, viewport=): a full listing that leaves the agent's last snapshot (and so its diffs) untouched.
+    expr = (f"(() => {{ const S = window.__pd, keep = S && S.last; const out = {_SNAPSHOT_JS}(5000, false, {json.dumps(fid + ':' if fid else '')}, null, false);"
+            " if (keep) window.__pd.last = keep; return out; })()")
+    try:
+        text = _runtime_evaluate(expr, session_id=f["session"], frame=f["target"]) if f else _runtime_evaluate(expr)
+    except RuntimeError:
+        return None
+    found = nth_of(parse(text or ""), ref)
+    if not found:
+        return None
+    role, name, nth = found
+    return {"role": role, "name": name, "nth": nth, "frame": urlparse(f["url"]).hostname if f else None}
+
+
+# --- logins from .paddock/.env ---
+_LOGIN_JS = r"""(() => {
+const S = window.__pd || (window.__pd = {refs: new Map(), ids: new WeakMap(), n: 0, last: null});
+const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (!e.checkVisibility || e.checkVisibility({checkVisibilityCSS: true})); };
+const words = e => [e.name, e.id, e.getAttribute("aria-label"), e.placeholder, e.getAttribute("autocomplete")].join(" ");
+const inputs = [...document.querySelectorAll("input")].filter(e => vis(e) && !["hidden", "checkbox", "radio", "submit", "button", "image", "reset", "file"].includes(e.type));
+const pw = inputs.find(e => e.type === "password" && !/new-password/.test(e.autocomplete || ""));
+const otp = inputs.find(e => e.type !== "password" && (/one-time-code/.test(e.autocomplete || "") || /\b(otp|totp|2fa|mfa|one.?time|verification|security.?code|auth.?code|passcode)\b/i.test(words(e))));
+const user = inputs.find(e => e !== otp && e.type !== "password" && (/username|email/.test(e.autocomplete || "") || e.type === "email" || /user|e-?mail|login|account|identifier/i.test(words(e))));
+const scope = pw || otp || user, form = scope && scope.closest("form");
+const buttons = (form ? [...form.querySelectorAll("button, input[type=submit], [role=button]")] : [...document.querySelectorAll("button, input[type=submit]")]).filter(vis);
+const submit = buttons.find(e => /sign.?in|log.?in|continue|next|verify|submit/i.test(e.innerText || e.value || e.getAttribute("aria-label") || ""))
+  || buttons.find(e => e.type === "submit");
+const ref = e => { if (!e) return null; let id = S.ids.get(e); if (!id) { id = "r" + (++S.n); S.ids.set(e, id); } S.refs.set(id, new WeakRef(e)); return id; };
+return {user: ref(user), password: ref(pw), otp: ref(otp), submit: ref(submit), user_value: user ? user.value : "", url: location.href};
+})()"""
+
+
+def _page_url():
+    return _send({"meta": "current_tab"}).get("url", "")
+
+
+def _fill_value(ref, value, name=None):
+    """Type a secret into `ref`: focus, select all, one insertText. The journal records only its length.
+    With `name`, the login's site is checked again against where `ref` really is, right before typing: the frame's
+    url for a cross-site iframe ref, else the page's (a redirect may have happened since the last check)."""
+    from . import logins
+    if name:
+        fid = ref.rpartition(":")[0]
+        logins.check_site(name, _frame(fid)["url"] if fid else _page_url())
+    if ":" in ref:  # a cross-site iframe: a real click gives its frame the focus keystrokes go to
+        click(ref, observe=False)
+    _ref(ref, "focus")
+    cdp("Input.insertText", text=value)
+
+
+def secrets():
+    """The logins this repository's .paddock/.env offers: {file, logins: {name: {fields, site}}}. Never values."""
+    from . import logins
+    return logins.describe()
+
+
+def fill_secret(ref, secret):
+    """Fill `ref` with a value from .paddock/.env, e.g. fill_secret("r7", "github.password"); a totp field gets the
+    current 6-digit code. The value goes straight into the page: you never see it. Refused on a page that is not
+    the login's site (NAME_URL)."""
+    from . import logins
+    with _Step() as top:
+        name = logins.split(secret)[0]
+        target = _describe(ref) if top else None
+        value = logins.value(secret)
+        _fill_value(ref, value, name=name)  # checks the site of the page (or iframe) the ref is in
+        if top and target:
+            _record({"do": "fill_secret", "target": target, "secret": secret})
+        return f"filled {ref} with {secret} ({len(value)} characters)"
+
+
+def login(name, submit=True, timeout=20.0):
+    """Log in with login `name` from .paddock/.env: finds the username, password and one-time-code fields on this
+    page, fills them, submits, and follows multi-step logins (email first, then password, then a code).
+    Returns what changed on the page. Refused when the page is not the login's site (NAME_URL)."""
+    from . import logins
+    with _Step() as top:
+        fields = logins.check_site(name, _page_url())
+        deadline, last, acted, done = time.monotonic() + timeout, "", 0, []
+        while time.monotonic() < deadline:
+            f = _runtime_evaluate(_LOGIN_JS, retry=True) or {}
+            logins.check_site(name, f.get("url", ""))  # the page these fields are on, not the one checked before
+            step = ("password" if f.get("password") and fields.get("password") else
+                    "otp" if f.get("otp") and fields.get("totp") else
+                    "username" if f.get("user") and fields.get("username") and f.get("user_value") != fields["username"] else None)
+            if not step:
+                break
+            if step in done:  # the same step came back after submitting: the site refused it; never retry a login
+                raise RuntimeError(f"login-refused: the site asked for the {step} again after it was submitted. Check "
+                                   f"{name.upper()}_* in .paddock/.env; nothing more was sent. snapshot() shows the page.")
+            done.append(step)
+            if step == "password":
+                if f.get("user") and fields.get("username") and f.get("user_value") != fields["username"]:
+                    _fill_value(f["user"], fields["username"], name=name)
+                _fill_value(f["password"], fields["password"], name=name)
+            elif step == "otp":
+                _fill_value(f["otp"], logins.totp(fields["totp"]), name=name)
+            else:
+                _fill_value(f["user"], fields["username"], name=name)
+            acted += 1
+            if not submit:
+                break
+            if f.get("submit"):
+                click(f["submit"], observe=False)
+            else:
+                press_key("Enter")
+            last = observe(timeout=4)
+            logins.check_site(name, _page_url())  # a redirect to another site stops here, before filling anything there
+            if step == "otp" or acted >= 4:
+                break
+        if not acted:
+            raise RuntimeError(f"no-login-form: found no username, password or code field for {name!r} on this page. "
+                               "snapshot() to look; fill_secret(ref, 'NAME.password') fills a field you pick.")
+        if top:
+            _record({"do": "login", "name": name})
+        return last or "(filled; not submitted)"
+
+
+# --- saved workflows ---
+def save_workflow(name, tab=None):
+    """Save what was done in this tab (or `tab`) as .paddock/workflows/<name>.py, to replay with no model:
+    run_workflow(name, ...) or `paddock run name key=value`. Typed values become parameters."""
+    from . import workflow
+    return str(workflow.save(name, tab=tab))
+
+
+def run_workflow(name, tab=None, **params):
+    """Replay saved workflow `name` (in `tab`, else a new tab). Raises workflow-step-failed at the step that could
+    not be done, leaving the tab there for you to finish by hand and save again. Returns the tab."""
+    from . import workflow
+    return workflow.run(name, tab=tab, **params)
+
+
+def workflows():
+    """Saved workflows in this repository (.paddock/workflows) and ~/.config/paddock/workflows: [{name, doc, params}]."""
+    from . import workflow
+    return [{k: w[k] for k in ("name", "doc", "params")} for w in workflow.list_all()]
+
+
+# --- developer tools: all local, nothing sent anywhere ---
+_PERF_JS = r"""(async () => {
+const nav = performance.getEntriesByType("navigation")[0] || {};
+const lcp = await new Promise(done => { let v = null; try { new PerformanceObserver(l => { for (const e of l.getEntries()) v = e.startTime; })
+  .observe({type: "largest-contentful-paint", buffered: true}); } catch (_) {} setTimeout(() => done(v), 150); });
+const cls = await new Promise(done => { let v = 0; try { new PerformanceObserver(l => { for (const e of l.getEntries()) if (!e.hadRecentInput) v += e.value; })
+  .observe({type: "layout-shift", buffered: true}); } catch (_) {} setTimeout(() => done(v), 150); });
+const res = performance.getEntriesByType("resource");
+const r = x => x == null ? null : Math.round(x);
+return {url: location.href, ttfb_ms: r(nav.responseStart), dom_content_loaded_ms: r(nav.domContentLoadedEventEnd),
+  load_ms: r(nav.loadEventEnd), lcp_ms: r(lcp), cls: Math.round(cls * 1000) / 1000, requests: res.length + 1,
+  transfer_kb: Math.round((res.reduce((a, e) => a + (e.transferSize || 0), 0) + (nav.transferSize || 0)) / 1024),
+  dom_nodes: document.getElementsByTagName("*").length};
+})()"""
+
+
+def network_log(match="", failed=False, limit=50):
+    """This tab's recent requests (every type): [{url, method, type, status, mime, bytes, ms, error}].
+    failed=True: only failures and 4xx/5xx. For debugging a site; responses() gives bodies."""
+    return _send({"meta": "network_log", "match": match, "failed": failed, "limit": limit})["requests"]
+
+
+def perf():
+    """How the current page performed: ttfb, DOMContentLoaded, load, LCP (ms), CLS, requests, transfer (KB),
+    DOM nodes, and JS heap. Measured on this machine; no data leaves it."""
+    out = _runtime_evaluate(_PERF_JS, await_promise=True, retry=True)
+    cdp("Performance.enable")
+    try:
+        metrics = {m["name"]: m["value"] for m in cdp("Performance.getMetrics").get("metrics", [])}
+    finally:
+        cdp("Performance.disable")
+    out["js_heap_mb"] = round(metrics.get("JSHeapUsedSize", 0) / 1e6, 1)
+    out["layout_count"] = int(metrics.get("LayoutCount", 0))
+    return out
+
+
+def perf_trace(path=None, seconds=5.0, reload=False):
+    """Record a Chrome performance trace of this tab for `seconds` (reload=True: from a fresh load) and save it
+    as JSON you can open in Chrome DevTools' Performance panel. Returns the path."""
+    path = path or str(ipc._TMP / f"trace-{_TAB.get() or 'tab'}-{int(time.time())}.json")
+    drain_events()
+    cdp("Tracing.start", transferMode="ReturnAsStream", traceConfig={"includedCategories": [
+        "devtools.timeline", "disabled-by-default-devtools.timeline", "disabled-by-default-devtools.timeline.frame",
+        "v8.execute", "blink.user_timing", "loading", "latencyInfo", "disabled-by-default-v8.cpu_profiler"]})
+    if reload:
+        cdp("Page.reload")
+    time.sleep(seconds)
+    cdp("Tracing.end")
+    handle, deadline = None, time.time() + 30
+    while handle is None and time.time() < deadline:
+        for e in drain_events():
+            if e.get("method") == "Tracing.tracingComplete":
+                handle = e["params"].get("stream")
+        time.sleep(0.1)
+    if handle is None:
+        raise RuntimeError("perf_trace: Chrome did not finish the trace in 30 s")
+    with open(path, "wb") as out:
+        while True:
+            chunk = cdp("IO.read", handle=handle, size=1 << 20)
+            data = chunk.get("data", "")
+            out.write(base64.b64decode(data) if chunk.get("base64Encoded") else data.encode())
+            if chunk.get("eof"):
+                break
+    cdp("IO.close", handle=handle)
+    return path
+
+
+def console_log(start=None, stop=False):
+    """Console messages and uncaught errors of this tab since capture started: [{level, text}].
+    console_log(start=True) begins capturing, console_log(stop=True) ends it. While it runs, the page could tell an
+    automation client is attached (it needs the Runtime domain), so turn it on only to debug your own sites."""
+    req = {"meta": "console"}
+    if start:
+        req["on"] = True
+    if stop:
+        req["on"] = False
+    return _send(req)["messages"]
+
 # --- tabs ---
 def _is_agent_startup_placeholder(title, url):
     url = str(url or "")
@@ -932,11 +1267,13 @@ def use_tab(tab, activate=False):
 
 switch_tab = use_tab  # browser-harness name
 
-def new_tab(url="about:blank", context=None, task=None):
+def new_tab(url="about:blank", context=None, task=None, name=None):
     """Open a background tab and make it this script's tab. Returns its handle ("t3"):
     later calls continue in it with use_tab("t3") or `paddock t3 <<'PY'`.
     context="fresh": a tab with none of the person's logins (gone when it closes); context="name": a
-    separate profile reused by name, e.g. a second account. task: tag for release_tabs(task=...)."""
+    separate profile reused by name, e.g. a second account. task: tag for release_tabs(task=...).
+    name="checkout": a name you can come back to (use_tab("checkout"), `paddock @checkout`); if a tab of that
+    name is open, it is reused instead of opening another."""
     # Always create blank, then goto: passing url to createTarget races with
     # attach, so the brief about:blank is "complete" by the time the caller
     # polls and wait_for_load() returns before navigation actually starts.
@@ -947,7 +1284,17 @@ def new_tab(url="about:blank", context=None, task=None):
         req["context"] = context
     if task or os.environ.get("PD_TASK"):
         req["task"] = task or os.environ["PD_TASK"]
-    h = _send(req)["tab"]
+    if name:
+        req["name"] = name
+        req["reuse"] = False
+    r = _send(req)
+    h = r["tab"]
+    if r.get("existing"):
+        _TAB.set(h)
+        if url != "about:blank":
+            goto_url(url)
+        print(f"tab {h} ({name}, already open)")
+        return h
     _TAB.set(h)
     if url != "about:blank":
         goto_url(url)

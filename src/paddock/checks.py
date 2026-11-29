@@ -40,6 +40,14 @@ def run_cli(args):
         helpers.cdp("Page.setWebLifecycleState", state="active")
         kept = _probe(js)
         helpers.cdp("Emulation.setFocusEmulationEnabled", enabled=False)
+        shots = []
+        for _ in range(3):  # agents screenshot their background tabs; Chrome must render a hidden tab to do it
+            t0 = time.monotonic()
+            try:
+                helpers.capture_screenshot(str(helpers.ipc._TMP / "throttle-check.png"))
+                shots.append(time.monotonic() - t0)
+            except Exception:
+                shots.append(float("inf"))
     finally:
         helpers.close_tab(tab)
     rows = [("just opened", fresh), (f"hidden {hidden_wait}s", later), ("with PD_KEEP_ACTIVE", kept)]
@@ -48,6 +56,11 @@ def run_cli(args):
         print(f"{label:22}{r['visibility']:>12}{r['timers_per_s']:>10}{r['frames_per_s']:>10}")
     slow = later["frames_per_s"] < 5 or later["timers_per_s"] < 50
     helped = kept["frames_per_s"] > later["frames_per_s"] * 2 or kept["timers_per_s"] > later["timers_per_s"] * 2
+    worst = max(shots)
+    print(f"\nbackground screenshot: {', '.join('timed out' if s == float('inf') else f'{s:.1f}s' for s in shots)}")
+    if worst > 5:
+        print("Screenshots of background tabs stall in this Chrome. Prefer snapshot()/read() to look at pages; "
+              "PD_TAB_WINDOW=1 (each agent tab the active tab of its own window) usually avoids the stall.")
     print()
     if not slow:
         print("Background agent tabs run at full speed here: nothing to change.")

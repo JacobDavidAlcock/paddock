@@ -8,7 +8,8 @@ from paddock import fast, setup, zygote
 
 
 @pytest.mark.parametrize(("args", "tab"), [([], ""), (["t3"], "t3"), (["--tab", "t12"], "t12"), (["doctor"], None),
-                                           (["t3", "x"], None), (["--debug-clicks"], None), (["tx"], None)])
+                                           (["t3", "x"], None), (["--debug-clicks"], None), (["tx"], None),
+                                           (["@checkout"], "checkout"), (["--tab", "checkout"], "checkout"), (["@"], None)])
 def test_only_plain_script_calls_take_the_fast_path(args, tab):
     assert fast._tab_arg(args) == tab
 

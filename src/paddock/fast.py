@@ -30,11 +30,12 @@ def sock_path():
 
 def _tab_arg(args):
     """The script's tab from `paddock t3` / `paddock --tab t3`, "" for none, or None: not a plain script call."""
-    rest = args[1:] if args[:1] == ["--tab"] else args
-    if not rest:
+    if args[:1] == ["--tab"]:
+        return args[1] if len(args) == 2 else None
+    if not args:
         return ""
-    if len(rest) == 1 and rest[0][:1] == "t" and rest[0][1:].isdigit():
-        return rest[0]
+    if len(args) == 1 and (args[0][:1] == "t" and args[0][1:].isdigit() or args[0][:1] == "@" and len(args[0]) > 1):
+        return args[0].lstrip("@")
     return None
 
 

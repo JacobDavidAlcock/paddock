@@ -30,6 +30,14 @@ from paddock import helpers
 from paddock.helpers import (
     ask_human,
     capture_screenshot,
+    fill_secret,
+    login,
+    network_log,
+    perf,
+    run_workflow,
+    save_workflow,
+    secrets,
+    workflows,
     cdp,
     click,
     click_at_xy,
@@ -141,6 +149,17 @@ TAB_DOC = (" `tab`: the handle browser_new_tab returned (\"t3\"). Pass it on eve
            "this server, and the tab is how each one keeps to its own page.")
 
 
+def _redact(text):
+    """Every value in this project's .paddock/.env becomes ••• in what a tool returns, as on the CLI."""
+    try:
+        from paddock import logins
+        for value in logins.values():
+            text = text.replace(value, "•••").replace(json.dumps(value)[1:-1], "•••")
+    except Exception:
+        pass
+    return text
+
+
 def _tool(fn):
     """Wrap a helper so it is exposed as an MCP tool and returns JSON text.
 
@@ -156,9 +175,9 @@ def _tool(fn):
         try:
             ensure_daemon()
             result = fn(*args, **kwargs)
-            return _dump(result)
+            return _redact(_dump(result))
         except Exception as exc:  # noqa: BLE001 -- browser failures must reach the MCP client.
-            raise ToolError(str(exc)) from exc
+            raise ToolError(_redact(str(exc))) from exc
         finally:
             _IN_TOOL.reset(quiet)
             helpers._TAB.reset(token)
@@ -168,11 +187,12 @@ def _tool(fn):
 
 
 @_tool
-def browser_new_tab(url: str = "about:blank", context: str | None = None, task: str | None = None):
+def browser_new_tab(url: str = "about:blank", context: str | None = None, task: str | None = None, name: str | None = None):
     """Open a background tab in the person's own logged-in Chrome, optionally at `url`. Returns its handle `tab`
     ("t3"): pass it to every other tool. context="fresh": none of their logins; context="<name>": a separate
-    profile reused by name (a second account). task: a tag for browser_release_tabs."""
-    return {"tab": new_tab(url, context=context, task=task)}
+    profile reused by name (a second account). task: a tag for browser_release_tabs. name: a name to find the tab by
+    later (pass it as `tab`); an open tab of that name is reused."""
+    return {"tab": new_tab(url, context=context, task=task, name=name)}
 
 
 @_tool
@@ -194,10 +214,11 @@ def browser_page_info(tab: str | None = None):
 
 
 @_tool
-def browser_snapshot(diff: bool = False, tab: str | None = None):
+def browser_snapshot(diff: bool = False, within: str | None = None, viewport: bool = False, tab: str | None = None):
     """The page as compact text: one line per interactive element or heading, `[r12] button "Save"`.
-    Act on a ref with browser_click_ref / browser_fill_ref. diff=true: only lines that changed."""
-    return {"snapshot": snapshot(diff=diff)}
+    Act on a ref with browser_click_ref / browser_fill_ref. diff=true: only lines that changed; within: a CSS
+    selector to look inside; viewport=true: only what is on screen."""
+    return {"snapshot": snapshot(diff=diff, within=within, viewport=viewport)}
 
 
 @_tool
@@ -311,6 +332,57 @@ def browser_release_tabs(tabs: list[str] | None = None, task: str | None = None,
 def browser_name_session(name: str, tab: str | None = None):
     """Label the tab, so browser_list_tabs shows which agent drives it."""
     return {"name": name_session(name)}
+
+
+@_tool
+def browser_secrets():
+    """Logins this project's .paddock/.env offers: names, fields and sites, never values."""
+    return secrets()
+
+
+@_tool
+def browser_login(name: str, tab: str | None = None):
+    """Log in on the current page with login `name` from .paddock/.env (username, password, one-time code; multi-step
+    forms too). The values go straight into the page; you never see them. Returns what changed."""
+    return {"changed": login(name)}
+
+
+@_tool
+def browser_fill_secret(ref: str, secret: str, tab: str | None = None):
+    """Fill field `ref` with a value from .paddock/.env, e.g. secret="github.password" (a totp field gets the current code)."""
+    return {"result": fill_secret(ref, secret)}
+
+
+@_tool
+def browser_workflows():
+    """Saved workflows in this project (.paddock/workflows): replay one with browser_run_workflow instead of redoing it."""
+    return workflows()
+
+
+@_tool
+def browser_run_workflow(name: str, params: dict | None = None, tab: str | None = None):
+    """Replay saved workflow `name` with no model; params override its saved values. On workflow-step-failed, finish
+    the task from that step yourself, then browser_save_workflow to update it. Returns the tab and what is on screen."""
+    used = run_workflow(name, tab=tab, **(params or {}))
+    return {"tab": used, "page": snapshot(viewport=True)}
+
+
+@_tool
+def browser_save_workflow(name: str, tab: str | None = None):
+    """Save what was done in the tab as workflow `name` (.paddock/workflows/<name>.py), to replay later with no model."""
+    return {"path": save_workflow(name, tab=tab)}
+
+
+@_tool
+def browser_network_log(match: str = "", failed: bool = False, tab: str | None = None):
+    """The tab's recent requests: url, method, type, status, size, time, error. failed=true: only failures."""
+    return network_log(match, failed=failed)
+
+
+@_tool
+def browser_perf(tab: str | None = None):
+    """How the current page performed: ttfb, DOMContentLoaded, load, LCP, CLS, requests, transfer, DOM nodes, JS heap."""
+    return perf()
 
 
 @_tool

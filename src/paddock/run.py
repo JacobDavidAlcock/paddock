@@ -41,6 +41,7 @@ def _alias_named_local_daemon_to_owner():
     except Exception:
         return False
     os.environ.setdefault("PD_OWNER", name)
+    os.environ["PD_NAME_GIVEN"] = name  # what the caller asked for, for tools that record it (setup extension)
     os.environ["PD_NAME"] = "default"
     _owner_alias = name
     return True
@@ -86,12 +87,18 @@ Commands:
   paddock skill               print the paddock skill text
   paddock guide [topic]       list the browser-mechanics guides, or print one
   paddock setup claude|codex|cursor   install the skill and routing rule so agents pick paddock
+  paddock setup extension     the Chrome extension: agent tabs grouped and coloured, questions in the toolbar
   paddock watch               open the live dashboard: every agent tab, questions waiting for you, activity
   paddock log [t3|all] [-n N] [-f]   recent agent actions (-f: follow)
   paddock answer t3 [done|approve|deny] [note]   answer an agent waiting in ask_human()
   paddock pause t3 | resume t3       stop or let an agent drive a tab
   paddock release [t3 ...] [--task NAME] [--hook]   close what agents opened, give back the rest
   paddock check-throttle      measure how much this Chrome slows background agent tabs
+  paddock secrets [init]      list this repository's logins (.paddock/.env), or create the file
+  paddock save t3 NAME        save what was done in tab t3 as .paddock/workflows/NAME.py
+  paddock run NAME [k=v ...]  replay a saved workflow with no model; `paddock workflows` lists them
+  paddock record NAME [URL]   record what you do in a new tab as workflow NAME
+  paddock replay t3 [--open]  build a replay of what happened in tab t3 (recorded locally)
   paddock recordings          show recording status and recent sessions
   paddock recordings --latest   print the newest recording directory
   paddock recordings enable   save browser actions locally by default
@@ -295,6 +302,18 @@ def _run(args):
     if args and args[0] == "check-throttle":
         from . import checks
         sys.exit(checks.run_cli(args[1:]))
+    if args and args[0] == "secrets":
+        from . import logins
+        sys.exit(logins.run_cli(args[1:]))
+    if args and args[0] in ("save", "run", "workflows"):
+        from . import workflow
+        sys.exit(workflow.run_cli(args[0], args[1:]))
+    if args and args[0] == "replay":
+        from . import replay
+        sys.exit(replay.run_cli(args[1:]))
+    if args and args[0] == "record":
+        from . import workflow
+        sys.exit(workflow.record_cli(args[1:]))
     if args and args[0] in ("log", "answer", "pause", "resume", "release"):
         sys.exit(_person_cli(args[0], args[1:]))
     if args and args[0] == "recordings":
@@ -334,11 +353,13 @@ def _run(args):
     if args and args[0] == "--debug-clicks":
         os.environ["PD_DEBUG_CLICKS"] = "1"
         args = args[1:]
-    if args and args[0] == "--tab":
-        args = args[1:]
-    if args and re.fullmatch(r"t\d+", args[0]):  # `paddock t3 <<'PY'`: the script continues in tab t3
+    if args and args[0] == "--tab" and len(args) == 2:  # `paddock --tab checkout`: a handle or a tab name
         from . import helpers
-        helpers._TAB.set(args[0])
+        helpers._TAB.set(args[1])
+        args = []
+    if args and (re.fullmatch(r"t\d+", args[0]) or re.fullmatch(r"@[A-Za-z][\w-]*", args[0])):
+        from . import helpers  # `paddock t3 <<'PY'` / `paddock @checkout <<'PY'`: the script continues in that tab
+        helpers._TAB.set(args[0].lstrip("@"))
         args = args[1:]
     if not args and not sys.stdin.isatty():
         code = sys.stdin.read()
@@ -363,7 +384,33 @@ def _run(args):
         except Exception:
             pass
     _install_helper_trace()
-    exec(code, globals())
+    redacting = _redact_secrets()
+    try:
+        exec(code, globals())
+    except SystemExit:
+        raise
+    except BaseException:
+        if not redacting:
+            raise
+        import traceback
+        traceback.print_exc()  # while the streams still redact: an exception message can carry a secret
+        sys.exit(1)
+    finally:
+        if redacting:
+            sys.stdout, sys.stderr = sys.stdout._stream, sys.stderr._stream
+
+
+def _redact_secrets():
+    """With a .paddock/.env in reach, every value in it is replaced by ••• in this script's output."""
+    try:
+        from . import logins
+        values = logins.values()
+    except Exception:
+        return False
+    if not values:
+        return False
+    sys.stdout, sys.stderr = logins.Redacting(sys.stdout, values), logins.Redacting(sys.stderr, values)
+    return True
 
 
 if __name__ == "__main__":
