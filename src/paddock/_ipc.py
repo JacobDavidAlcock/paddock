@@ -1,5 +1,6 @@
 """Daemon IPC plumbing. AF_UNIX socket on POSIX, TCP loopback on Windows."""
-import asyncio, json, os, re, secrets, socket, subprocess, sys, time
+import json, os, re, secrets, socket, sys, time
+from urllib.parse import urlparse
 from pathlib import Path
 
 from . import paths
@@ -27,7 +28,7 @@ _NAME_RE = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
 MAX_REQUEST_BYTES = 32 << 20
 # Bump only when the client/daemon request format changes. A client with the
 # same protocol uses the running daemon as is, whatever its package version.
-PROTOCOL = 2
+PROTOCOL = 3
 
 
 def owner():
@@ -63,7 +64,7 @@ def _sock_path(name): return _RUNTIME / f"{_stem(name)}.sock"
 def remote_marker_path(name): return _RUNTIME / f"{_stem(name)}.remote"
 
 
-def state_path(name): return _RUNTIME / f"{_stem(name)}.owners.json"
+def state_path(name): return _RUNTIME / f"{_stem(name)}.tabs.json"
 
 
 def read_remote_marker(name):
@@ -113,6 +114,7 @@ def sock_addr(name):  # display-only, used in log lines
 
 
 def spawn_kwargs():  # subprocess.Popen flags so the daemon detaches from this terminal
+    import subprocess
     if IS_WINDOWS:
         # CREATE_NO_WINDOW: no console window for the daemon. CREATE_NEW_PROCESS_GROUP:
         # daemon doesn't receive Ctrl-C/Ctrl-Break sent to the parent terminal, so
@@ -213,6 +215,7 @@ async def read_request(reader):
     """One request line. An oversized request is drained to its newline before
     RequestTooLarge is raised, so the client finishes sending and can read the
     error reply instead of hitting a broken pipe."""
+    import asyncio
     try:
         return await reader.readuntil(b"\n")
     except asyncio.IncompleteReadError as e:
@@ -229,6 +232,7 @@ async def read_request(reader):
 
 async def serve(name, handler):
     """Run the server until cancelled. handler(reader, writer) sees the same interface either way."""
+    import asyncio
     global _server_token
     if not IS_WINDOWS:
         path = str(_sock_path(name))
@@ -286,3 +290,38 @@ def cleanup_endpoint(name):  # best-effort; silent if already gone
     p = _sock_path(name) if not IS_WINDOWS else port_path(name)
     try: p.unlink()
     except FileNotFoundError: pass
+
+
+def _safe_connection_label(url):
+    """Log only endpoint topology, never CDP credentials, session paths or
+    per-session hostnames (cloud CDP hosts embed the browser session)."""
+    try:
+        parsed = urlparse(url)
+        if not parsed.scheme or not parsed.hostname:
+            return "<redacted-cdp-endpoint>"
+        host = parsed.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        elif not host.replace(".", "").isdigit() and host.count(".") > 1:
+            host = "*." + ".".join(host.split(".")[-2:])
+        port = f":{parsed.port}" if parsed.port else ""
+        return f"{parsed.scheme}://{host}{port}"
+    except (TypeError, ValueError):
+        return "<redacted-cdp-endpoint>"
+
+
+def _cdp_keys(url):
+    """Short hashes of a CDP endpoint (full, then bare host:port) so ping can report it without
+    leaking tokens or session paths. ws/http, case, trailing slash, default ports and
+    localhost/127.0.0.1/[::1]/0.0.0.0 match."""
+    import hashlib
+    try:
+        u = urlparse(url.strip())
+        host = (u.hostname or "").lower()
+        host = "127.0.0.1" if host in {"localhost", "::1", "0.0.0.0"} else host
+        scheme = {"http": "ws", "https": "wss"}.get(u.scheme.lower(), u.scheme.lower())
+        bare = f"{scheme}://{host}:{u.port or {'ws': 80, 'wss': 443}.get(scheme, '')}"
+        full = bare + u.path.rstrip("/") + (f"?{u.query}" if u.query else "")
+    except (AttributeError, TypeError, ValueError):
+        bare = full = str(url)
+    return tuple(hashlib.sha256(k.encode()).hexdigest()[:12] for k in (full, bare))

@@ -1,0 +1,99 @@
+"""snapshot() and refs on a real page, and what the page can (not) see of the harness."""
+import json
+
+# Detects an automation client the way bot-detection scripts do: with Runtime enabled, CDP serializes
+# console arguments and so reads the `stack` getter. A plain browser never calls it.
+DETECT = """<script>
+window.cdpSeen = false;
+setInterval(() => { const e = new Error(); Object.defineProperty(e, "stack", {get() { window.cdpSeen = true; return ""; }});
+  console.debug(e); }, 50);
+window.titleChanges = 0;
+new MutationObserver(() => window.titleChanges++).observe(document.querySelector("title"), {childList: true, characterData: true, subtree: true});
+</script>"""
+
+FORM = """<!doctype html><html><head><title>Form</title></head><body>
+<h1>Sign in</h1>
+<label for="email">Email</label><input id="email" type="email">
+<input id="pw" type="password" placeholder="Password" value="hunter2">
+<label><input id="keep" type="checkbox"> Keep me signed in</label>
+<select id="country"><option>UK</option><option value="us">United States</option></select>
+<button id="go" onclick="document.getElementById('out').textContent = document.getElementById('email').value">Sign in</button>
+<a href="/other">Forgot password?</a>
+<div style="display:none"><button>Hidden</button></div>
+<div id="host"></div>
+<div id="out"></div>
+<script>
+const root = document.getElementById("host").attachShadow({mode: "open"});
+root.innerHTML = '<button onclick="document.getElementById(\\'out\\').textContent=\\'shadow\\'">Shadow button</button>';
+</script>
+""" + DETECT + "</body></html>"
+
+PAGES = {"/form": FORM, "/other": "<!doctype html><title>Other</title><h1>Other page</h1>"}
+
+
+def _ref(snap, needle):
+    return next(line.split("]")[0][1:] for line in snap.splitlines() if needle in line)
+
+
+def test_snapshot_lists_interactive_elements_compactly(browser):
+    run, _ = browser
+    tab = run("print(new_tab('BASE/form')); wait_for_load()").split()[-1]
+    snap = run("print(snapshot())", tab)
+    lines = snap.strip().splitlines()
+    assert lines[0] == 'h1 "Sign in"'
+    assert any(l.endswith('textbox "Email"') for l in lines)
+    assert any('textbox "Password" = "•••"' in l for l in lines)  # never the password itself
+    assert any('checkbox "Keep me signed in"' in l for l in lines)
+    assert any('combobox "UK' in l and '= "UK"' in l for l in lines)
+    assert any('button "Shadow button"' in l for l in lines)  # open shadow roots are included
+    assert not any("Hidden" in l for l in lines)
+    assert len(snap) < 600, snap  # compact: the whole form in a few hundred characters
+
+
+def test_refs_click_fill_select_and_diff(browser):
+    run, _ = browser
+    tab = run("print(new_tab('BASE/form')); wait_for_load()").split()[-1]
+    snap = run("print(snapshot())", tab)
+    email, go, country, keep = (_ref(snap, n) for n in ('textbox "Email"', 'button "Sign in"', "combobox", "checkbox"))
+    out = run.json(f"""
+import json
+kept = fill({email!r}, "me@example.com")
+click({go!r})
+chosen = select({country!r}, "United States")
+click({keep!r})
+print(json.dumps({{"kept": kept, "out": js("document.getElementById('out').textContent"), "chosen": chosen,
+                  "country": js("document.getElementById('country').value"), "keep": js("document.getElementById('keep').checked")}}))
+""", tab)
+    assert out == {"kept": "me@example.com", "out": "me@example.com", "chosen": "United States", "country": "us", "keep": True}
+    diff = run("print(snapshot(diff=True))", tab)
+    assert f'+ [{email}] textbox "Email" = "me@example.com"' in diff and f"+ [{keep}] checkbox" in diff
+
+
+def test_a_ref_from_an_old_page_is_ref_stale(browser):
+    run, _ = browser
+    tab = run("print(new_tab('BASE/form')); wait_for_load()").split()[-1]
+    ref = _ref(run("print(snapshot())", tab), 'link "Forgot')
+    run(f"click({ref!r}); wait_for_load()", tab)
+    out = run(f"click({ref!r})", tab, check=False)
+    assert out.returncode == 1 and "ref-stale" in out.stderr
+
+
+def test_the_page_sees_no_harness(browser):
+    run, _ = browser
+    tab = run("print(new_tab('BASE/form')); wait_for_load()").split()[-1]
+    snap = run("print(snapshot()); print(page_info())", tab)
+    run(f"fill({_ref(snap, 'textbox \"Email\"')!r}, 'x'); js('window.mine = 1'); wait(0.3)", tab)
+    seen = run.json("""
+import json
+print(json.dumps({"cdp": js("window.cdpSeen", world="page"), "titles": js("window.titleChanges", world="page"),
+                  "title": js("document.title", world="page"), "leak": js("typeof window.__pd + typeof window.mine", world="page")}))
+""", tab)
+    assert seen == {"cdp": False, "titles": 0, "title": "Form", "leak": "undefinedundefined"}
+
+
+def test_requests_carry_only_the_browsers_own_headers(browser):
+    run, site = browser
+    tab = run("print(new_tab('BASE/form?h=1')); wait_for_load()").split()[-1]
+    headers = next(h for p, h in site.requests if p == "/form?h=1")
+    assert not [k for k in headers if k.lower().startswith(("x-", "paddock", "browser-use"))], headers
+    assert "HeadlessChrome" in headers["User-Agent"] or "Chrome" in headers["User-Agent"]

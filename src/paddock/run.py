@@ -1,4 +1,4 @@
-import os, sys, time
+import os, re, sys, time
 from io import StringIO
 
 # Windows default stdout/stderr encoding is cp1252
@@ -62,7 +62,6 @@ from .admin import (
 from . import recorder
 from .helpers import *
 from .naming import cli_name as _cli_name, named as _named
-from .helpers import _warn_shared_owner
 
 HELP = """Paddock
 
@@ -212,6 +211,12 @@ def _run(args):
     if args and args[0] == "--debug-clicks":
         os.environ["PD_DEBUG_CLICKS"] = "1"
         args = args[1:]
+    if args and args[0] == "--tab":
+        args = args[1:]
+    if args and re.fullmatch(r"t\d+", args[0]):  # `paddock t3 <<'PY'`: the script continues in tab t3
+        from . import helpers
+        helpers._TAB.set(args[0])
+        args = args[1:]
     if not args and not sys.stdin.isatty():
         code = sys.stdin.read()
         if not code.strip():
@@ -228,7 +233,6 @@ def _run(args):
         # Setup/permission errors are instructions for calling agent
         print(f"{_cli_name()}: {e}", file=sys.stderr)
         sys.exit(1)
-    _warn_shared_owner()
     _install_helper_trace()
     exec(code, globals())
 

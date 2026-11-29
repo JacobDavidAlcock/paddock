@@ -200,9 +200,9 @@ class _FakeHTTPResponse:
 def test_http_get_returns_bytes_for_a_binary_body(monkeypatch):
     monkeypatch.delenv("BROWSER_USE_API_KEY", raising=False)
     zip_head = b"PK\x03\x04\x14\x00\x00\x00\x08\x00\xff\xfe"
-    with patch("paddock.helpers.urllib.request.urlopen", return_value=_FakeHTTPResponse(zip_head)):
+    with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(zip_head)):
         assert helpers.http_get("https://example.com/a.zip") == zip_head
-    with patch("paddock.helpers.urllib.request.urlopen", return_value=_FakeHTTPResponse("héllo".encode(), gzip_encoded=True)):
+    with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse("héllo".encode(), gzip_encoded=True)):
         assert helpers.http_get("https://example.com/") == "héllo"
 
 
@@ -412,6 +412,8 @@ def test_wait_for_network_idle_waits_for_inflight_request():
 
     def fake_send(req):
         nonlocal idx
+        if req.get("meta") != "drain_events":
+            return {}
         evs = events_seq[min(idx, len(events_seq) - 1)]
         idx += 1
         return {"events": evs}
@@ -486,7 +488,7 @@ def test_wait_for_network_idle_filters_events_to_active_session():
 
     def fake_send(req):
         nonlocal drain_idx
-        if req.get("meta") == "session":
+        if req.get("meta") == "network":
             return {"session_id": active}
         if req.get("meta") == "drain_events":
             evs = events_seq[min(drain_idx, len(events_seq) - 1)]
@@ -516,45 +518,6 @@ def _daemon_replies(monkeypatch, reply):
     monkeypatch.setattr(helpers, "goto_url", lambda url: sent.append({"goto_url": url}))
     return sent
 
-
-def test_switch_tab_is_one_daemon_command_that_does_not_activate_by_default(monkeypatch):
-    sent = _daemon_replies(monkeypatch, {"session_id": "session-new"})
-
-    assert helpers.switch_tab("target-new") == "session-new"
-    assert sent == [{"meta": "switch_tab", "target_id": "target-new", "activate": False}]
-
-
-def test_switch_tab_activates_when_asked_and_checks_a_tab_dicts_url(monkeypatch):
-    sent = _daemon_replies(monkeypatch, {"session_id": "session-new"})
-
-    helpers.switch_tab({"target_id": "target-new", "url": "https://a.example/"}, activate=True)
-
-    assert sent == [{"meta": "switch_tab", "target_id": "target-new", "activate": True, "url": "https://a.example/"}]
-
-
-def test_new_tab_reuses_an_empty_tab_only_for_a_url(monkeypatch):
-    sent = _daemon_replies(monkeypatch, {"target_id": "target-new"})
-
-    assert helpers.new_tab() == "target-new"
-    assert helpers.new_tab("https://example.com") == "target-new"
-    assert sent == [
-        {"meta": "new_tab", "reuse": False},
-        {"meta": "new_tab", "reuse": True},
-        {"goto_url": "https://example.com"},
-    ]
-
-
-def test_list_tabs_hides_other_agents_tabs(monkeypatch):
-    _daemon_replies(monkeypatch, {"tabs": [
-        {"targetId": "mine", "title": "Mine", "url": "https://a.example/", "owner": "you", "mark": "handoff"},
-        {"targetId": "theirs", "title": "Secret", "url": "https://b.example/", "owner": "taken", "mark": None},
-        {"targetId": "persons", "title": "Mail", "url": "chrome://settings", "owner": None, "mark": None},
-    ]})
-
-    assert helpers.list_tabs(include_chrome=False) == [
-        {"targetId": "mine", "target_id": "mine", "owner": "you", "title": "Mine", "url": "https://a.example/", "mark": "handoff"},
-        {"targetId": "theirs", "target_id": "theirs", "owner": "taken", "title": "", "url": ""},
-    ]
 
 
 def _browsers(monkeypatch, running):
@@ -612,28 +575,6 @@ def test_use_browser_says_it_lasts_one_call():
     assert "`use_browser(name)` switches for the rest of one call only, so use `PD_NAME=<name>` for later calls" in skill
 
 
-def test_mark_tab_and_name_session_are_daemon_commands(monkeypatch):
-    sent = _daemon_replies(monkeypatch, {"mark": "deliverable", "name": "shop"})
-
-    helpers.mark_tab({"targetId": "t1"}, "deliverable")
-    helpers.mark_tab(None, None)
-    helpers.name_session("shop")
-    helpers.release_tabs()
-
-    assert sent == [{"meta": "mark_tab", "target_id": "t1", "mark": "deliverable"},
-                    {"meta": "mark_tab", "target_id": None, "mark": None},
-                    {"meta": "name_session", "name": "shop"}, {"meta": "release_tabs"}]
-
-
-def test_send_carries_the_owner(monkeypatch):
-    seen = []
-    monkeypatch.setattr(helpers, "OWNER", "agent-7")
-    with patch("paddock.helpers.ipc.connect", return_value=(type("S", (), {"settimeout": lambda s, t: None, "close": lambda s: None})(), None)), \
-         patch("paddock.helpers.ipc.request", side_effect=lambda c, t, req: seen.append(req) or {}):
-        helpers._send({"meta": "tabs"})
-
-    assert seen == [{"meta": "tabs", "owner": "agent-7"}]
-
 
 @pytest.mark.parametrize(("env", "owner"), [
     ({"PD_OWNER": "b", "CLAUDE_CODE_SESSION_ID": "s", "CODEX_THREAD_ID": "t"}, "b"),
@@ -653,38 +594,6 @@ def test_owner_key_order(monkeypatch, env, owner):
         monkeypatch.undo()
         importlib.reload(helpers)
 
-
-def test_a_sub_agent_without_bh_owner_cannot_close_or_release_its_parents_tabs(monkeypatch):
-    """It shares the parent's owner, so "I am done" would close the tab the parent is working in."""
-    sent = _daemon_replies(monkeypatch, {"closed": "t1"})
-    monkeypatch.delenv("PD_OWNER", raising=False)
-    monkeypatch.setenv("CLAUDE_CODE_CHILD_SESSION", "1")
-
-    for call in (helpers.release_tabs, helpers.close_tab):
-        with pytest.raises(RuntimeError, match="owner-shared: .* refused.* Nothing was sent. Set PD_OWNER=<name>"):
-            call()
-    assert sent == []
-
-    monkeypatch.setenv("PD_OWNER", "child")
-    helpers.close_tab()
-    helpers.release_tabs()
-    assert sent == [{"meta": "close_tab", "target_id": None}, {"meta": "release_tabs"}]
-
-
-def test_every_sub_agent_call_without_bh_owner_is_warned(monkeypatch, capsys):
-    """Sub-agents share the parent's session id, so a once-per-id flag warned only one of them."""
-    monkeypatch.delenv("PD_OWNER", raising=False)
-    monkeypatch.setenv("CLAUDE_CODE_CHILD_SESSION", "1")
-
-    helpers._warn_shared_owner()
-    helpers._warn_shared_owner()
-    monkeypatch.setenv("PD_OWNER", "child")
-    helpers._warn_shared_owner()
-    monkeypatch.delenv("PD_OWNER")
-    monkeypatch.delenv("CLAUDE_CODE_CHILD_SESSION")
-    helpers._warn_shared_owner()
-
-    assert capsys.readouterr().err.count("sub-agent without PD_OWNER") == 2
 
 
 # --- press_key physical key identity (#685) ---
@@ -957,3 +866,83 @@ def test_upload_file_sends_bytes_through_the_page_when_the_browser_rejects_the_p
 def test_upload_file_keeps_other_errors(tmp_path):
     with pytest.raises(RuntimeError, match="No node"):
         _upload(tmp_path, "No node with given id")
+
+
+# --- this script's tab ---
+
+
+@pytest.fixture
+def fresh_tab():
+    """Each test starts with no tab, like a fresh `paddock` process."""
+    token = helpers._TAB.set(None)
+    yield
+    helpers._TAB.reset(token)
+
+
+def test_new_tab_makes_its_handle_this_scripts_tab(monkeypatch, fresh_tab, capsys):
+    sent = _daemon_replies(monkeypatch, {"tab": "t4", "target_id": "target-new"})
+
+    assert helpers.new_tab() == "t4"
+    assert helpers._TAB.get() == "t4"
+    assert helpers.new_tab("https://example.com") == "t4"
+    assert sent == [{"meta": "new_tab", "reuse": False}, {"meta": "new_tab", "reuse": True}, {"goto_url": "https://example.com"}]
+    assert capsys.readouterr().out == "tab t4\ntab t4\n"
+
+
+def test_use_tab_takes_a_handle_target_id_or_tab_dict(monkeypatch, fresh_tab):
+    sent = _daemon_replies(monkeypatch, {"tab": "t2"})
+
+    assert helpers.use_tab("t2") == "t2" and helpers._TAB.get() == "t2"
+    helpers.use_tab({"tab": "t2", "url": "https://a.example/"}, activate=True)
+    helpers.switch_tab("target-raw")
+    assert sent == [{"meta": "use_tab", "use": "t2", "activate": False},
+                    {"meta": "use_tab", "use": "t2", "activate": True, "url": "https://a.example/"},
+                    {"meta": "use_tab", "use": "target-raw", "activate": False}]
+
+
+def test_list_tabs_skips_chrome_pages_when_asked(monkeypatch):
+    _daemon_replies(monkeypatch, {"tabs": [
+        {"tab": "t1", "title": "Mine", "url": "https://a.example/", "held": True, "current": True},
+        {"tab": "t2", "title": "Settings", "url": "chrome://settings"},
+    ]})
+    assert [t["tab"] for t in helpers.list_tabs(include_chrome=False)] == ["t1"]
+
+
+def test_tab_commands_name_their_tab(monkeypatch):
+    sent = _daemon_replies(monkeypatch, {"mark": "deliverable", "name": "shop", "released": {}, "closed": "t1"})
+
+    helpers.mark_tab({"tab": "t1"}, "deliverable")
+    helpers.mark_tab(None, None)
+    helpers.name_session("shop")
+    helpers.release_tabs()
+    helpers.release_tabs("t1", {"tab": "t2"})
+    helpers.close_tab("t1")
+
+    assert sent == [{"meta": "mark_tab", "target": "t1", "mark": "deliverable"},
+                    {"meta": "mark_tab", "target": None, "mark": None},
+                    {"meta": "name_session", "name": "shop"},
+                    {"meta": "release_tabs", "tabs": []},
+                    {"meta": "release_tabs", "tabs": ["t1", "t2"]},
+                    {"meta": "close_tab", "target": "t1"}]
+
+
+def test_send_carries_owner_and_this_scripts_tab(monkeypatch, fresh_tab):
+    seen = []
+    monkeypatch.setattr(helpers, "OWNER", "agent-7")
+    monkeypatch.setattr(helpers, "OWNER_EXPLICIT", False)
+    helpers._TAB.set("t3")
+    with patch("paddock.helpers.ipc.connect", return_value=(type("S", (), {"settimeout": lambda s, t: None, "close": lambda s: None})(), None)), \
+         patch("paddock.helpers.ipc.request", side_effect=lambda c, t, req: seen.append(req) or {}):
+        helpers._send({"meta": "tabs"})
+        helpers._send({"meta": "current_tab", "tab": "t9"})
+
+    assert seen == [{"owner": "agent-7", "owner_explicit": False, "tab": "t3", "meta": "tabs"},
+                    {"owner": "agent-7", "owner_explicit": False, "tab": "t9", "meta": "current_tab"}]
+
+
+def test_js_runs_in_the_isolated_world_unless_asked(monkeypatch):
+    sent = []
+    monkeypatch.setattr(helpers, "_send", lambda req, response_timeout=None: sent.append(req) or {"result": {"result": {"value": 1}}})
+    assert helpers.js("1") == 1
+    assert helpers.js("1", world="page") == 1
+    assert [r.get("world") for r in sent] == ["isolated", None]

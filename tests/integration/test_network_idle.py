@@ -3,7 +3,7 @@
 Set PD_TEST_CHROME to a Chrome/Chromium binary (or have one on PATH); skipped otherwise.
 The browser runs with a temporary profile and the daemon under its own PD_NAME and PD_HOME.
 """
-import json
+import functools, json
 import os
 import shutil
 import subprocess
@@ -82,11 +82,14 @@ def harness():
            "PD_CDP_WS": f"ws://127.0.0.1:{port}{path}"}
     base = f"http://127.0.0.1:{server.server_address[1]}"
 
-    def run(code):
-        out = subprocess.run([sys.executable, "-m", "paddock.run"], input=code.replace("BASE", base),
-                             env=env, capture_output=True, text=True, timeout=60)
+    def run(code, tab=None):
+        argv = [sys.executable, "-m", "paddock.run"] + ([tab] if tab else [])
+        out = subprocess.run(argv, input=code.replace("BASE", base), env=env, capture_output=True, text=True, timeout=60)
         assert out.returncode == 0, out.stderr
         return out.stdout.splitlines()[-1]
+
+    tab = run("print(new_tab())")  # every later script continues in this tab, as an agent's would
+    run = functools.partial(run, tab=tab)
 
     yield run
     subprocess.run([sys.executable, "-c", "from paddock.admin import restart_daemon; restart_daemon()"], env=env, timeout=30)

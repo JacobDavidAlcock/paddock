@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import _ipc as ipc
+from ._ipc import _cdp_keys, _safe_connection_label
 from . import paths
 from cdp_use.client import CDPClient
 
@@ -34,9 +35,8 @@ NAME = os.environ.get("PD_NAME", "default")
 SOCK = ipc.sock_addr(NAME)
 LOG = str(ipc.log_path(NAME))
 PID = str(ipc.pid_path(NAME))
-STATE = ipc.state_path(NAME)  # owner -> tabs, so tabs survive a daemon restart
+STATE = ipc.state_path(NAME)  # tab handles, so they survive a daemon restart
 BUF = 500
-GUARDED = ("Target.attachToTarget", "Target.closeTarget", "Target.activateTarget")  # never on another owner's tab
 _MAC_PROFILES = (
     "Library/Application Support/Google/Chrome",
     "Library/Application Support/Google/Chrome Canary",
@@ -134,21 +134,19 @@ EARLY_DENIAL_DELAY = 2.0
 # How long get_ws_url() keeps waiting for DevToolsActivePort before giving up
 NO_TOGGLE_GRACE = 3
 TOGGLE_BOOT_GRACE = 12
-OWNER_IDLE = float(os.environ.get("PD_OWNER_IDLE", 1800))  # seconds before an idle owner's tabs are released
-OWNER_FORGET = float(os.environ.get("PD_OWNER_FORGET", 86400))  # seconds before an idle owner's last tab is given back too
+TAB_IDLE = float(os.environ.get("PD_TAB_IDLE", os.environ.get("PD_OWNER_IDLE", 1800)))  # s before an unused tab's session is detached
+TAB_FORGET = 86400.0  # s a closed tab's handle keeps explaining what happened to it
+TAB_ACTIVE = 300.0  # s a driven tab counts as in use (ping "active": no restart under it)
 IDLE_EXIT = float(os.environ.get("PD_IDLE_EXIT", 1800))  # seconds before an unused named local daemon exits (CDP: only if set)
-SWEEP_EVERY = min(60, OWNER_IDLE, OWNER_FORGET, IDLE_EXIT)
-GONE = {  # why an owner lost a tab -> (typed error, what happened)
-    "closed": ("tab-closed", "was closed"),
-    "taken": ("tab-released", "was taken by another agent while you were idle"),
-    "idle": ("tab-released", "was given back while you were idle; it is still open and switch_tab(tab) takes it again"),
-}
-MARKS = {"deliverable": "\U0001F4CC", "handoff": "✋"}  # pin: stays for the person; raised hand: person acts now
-
-
-def tab_marker_enabled():
-    """Whether the cosmetic controlled-tab title marker should be added."""
-    return os.environ.get("PD_TAB_MARKER", "").strip().lower() not in {"0", "false", "no", "off"}
+SWEEP_EVERY = min(60, TAB_IDLE, IDLE_EXIT)
+MARKS = ("deliverable", "handoff")  # stays open for the person / the person should act in it now
+# Read-only methods that are safe to repeat when a navigation swaps the document under them.
+IDEMPOTENT = {"Page.captureScreenshot", "Page.getLayoutMetrics", "Accessibility.getFullAXTree", "Accessibility.queryAXTree",
+              "DOM.getDocument", "DOM.getBoxModel", "DOM.describeNode", "DOM.querySelector", "DOM.querySelectorAll",
+              "DOM.resolveNode", "DOM.getContentQuads"}
+TRANSIENT_ERRORS = ("Execution context was destroyed", "Cannot find context with specified id", "Could not find node with given id",
+                    "No node with given id found", "Inspected target navigated or closed", "Cannot find default execution context")
+TRANSIENT_RETRIES = 3
 
 
 REQUEST_HOLD = 120.0  # > the longest client wait (60 s screenshot)
@@ -166,11 +164,6 @@ def idle_timeout():
         except ValueError:
             log(f"ignoring PD_IDLE_TIMEOUT={raw!r}: not a number of seconds")
     return 1800.0 if OWNS_BROWSER else 0.0
-
-
-def tab_marker_js(prefix):
-    """Replace any earlier marker ("\U0001F434<label><mark> ") at the start of the title with `prefix`."""
-    return f"(p=>{{const t=document.title.replace(/^\\u{{1F434}}\\S* /u,'');if(document.title!==p+t)document.title=p+t}})({json.dumps(prefix)})"
 
 
 def _devtools_port_live(base):
@@ -256,41 +249,6 @@ def supported_browser_running():
 
 def log(msg):
     open(LOG, "a", encoding="utf-8", errors="replace").write(f"{msg}\n")
-
-
-def _safe_connection_label(url):
-    """Log only endpoint topology, never CDP credentials, session paths or
-    per-session hostnames (cloud CDP hosts embed the browser session)."""
-    try:
-        parsed = urlparse(url)
-        if not parsed.scheme or not parsed.hostname:
-            return "<redacted-cdp-endpoint>"
-        host = parsed.hostname
-        if ":" in host:
-            host = f"[{host}]"
-        elif not host.replace(".", "").isdigit() and host.count(".") > 1:
-            host = "*." + ".".join(host.split(".")[-2:])
-        port = f":{parsed.port}" if parsed.port else ""
-        return f"{parsed.scheme}://{host}{port}"
-    except (TypeError, ValueError):
-        return "<redacted-cdp-endpoint>"
-
-
-def _cdp_keys(url):
-    """Short hashes of a CDP endpoint (full, then bare host:port) so ping can report it without
-    leaking tokens or session paths. ws/http, case, trailing slash, default ports and
-    localhost/127.0.0.1/[::1]/0.0.0.0 match."""
-    import hashlib
-    try:
-        u = urlparse(url.strip())
-        host = (u.hostname or "").lower()
-        host = "127.0.0.1" if host in {"localhost", "::1", "0.0.0.0"} else host
-        scheme = {"http": "ws", "https": "wss"}.get(u.scheme.lower(), u.scheme.lower())
-        bare = f"{scheme}://{host}:{u.port or {'ws': 80, 'wss': 443}.get(scheme, '')}"
-        full = bare + u.path.rstrip("/") + (f"?{u.query}" if u.query else "")
-    except (AttributeError, TypeError, ValueError):
-        bare = full = str(url)
-    return tuple(hashlib.sha256(k.encode()).hexdigest()[:12] for k in (full, bare))
 
 
 async def _silent(coro):
@@ -444,34 +402,39 @@ class _PatientCDPClient(CDPClient):
 
 
 @dataclass
-class Owner:
-    """One agent: the tabs it may drive, its current tab, its events and dialog."""
-    tabs: dict = field(default_factory=dict)  # target_id -> session_id, None until first use
-    current: str | None = None
+class Tab:
+    """A page target handed out as a short handle (t1, t2, ...). Scripts address tabs by handle,
+    so two agents never share an implicit "current tab", whatever identity their host gives them."""
+    handle: str
+    target: str
+    session: str | None = None  # attached on first use, detached when idle
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # attach/detach only; commands run concurrently
     events: deque = field(default_factory=lambda: deque(maxlen=BUF))
     dialog: dict | None = None
-    dialog_session: str | None = None  # the tab session showing `dialog`
-    gone: str | None = None  # typed error returned once on the owner's next command
+    held: bool = False  # an agent opened it or took it; the person's untouched tabs are not held
+    created: bool = False  # an agent opened it: release_tabs() closes it unless it is marked
+    mark: str | None = None  # "deliverable" | "handoff"
+    label: str | None = None  # name_session() of the agent driving it, shown by list_tabs()
     seen: float = field(default_factory=time.time)
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    name: str | None = None  # from name_session(), shown in the owner's tab titles
-    marks: dict = field(default_factory=dict)  # target_id -> "deliverable" | "handoff"
-    created: set = field(default_factory=set)  # tabs this owner opened; release_tabs() closes the unmarked ones
-    released: set = field(default_factory=set)  # tabs given back while it was idle, to explain them when it returns
+    gone: str | None = None  # set when the tab closed or crashed: every later command on it gets this error
+    network: int = 0  # wait_for_network_idle() calls watching this tab: Network is enabled only while > 0
+    world: int | None = None  # executionContextId of the harness's isolated world in the current document
 
 
 class Daemon:
-    """One browser connection shared by many owners. A tab has at most one owner."""
+    """One browser connection shared by every agent. Each request names the tab it drives."""
 
     def __init__(self):
         self.cdp = None
         self.cdp_ws = None
-        self.owners = {}         # owner key -> Owner
-        self.tab_owner = {}      # target_id -> owner key
-        self.session_owner = {}  # session_id -> owner key
-        self.info = {}           # target_id -> latest targetInfo
-        self.downloads = {}      # download guid -> owner key, while the download runs
-        self.stop = None         # asyncio.Event, set inside start()
+        self.tabs = {}  # handle -> Tab
+        self.by_target = {}  # targetId -> handle
+        self.by_session = {}  # sessionId (the tab's own and its auto-attached iframes/workers) -> handle
+        self.next_handle = 1
+        self.owner_tab = {}  # explicit PD_OWNER -> its current handle (the one implicit-tab mode kept for compatibility)
+        self.info = {}  # targetId -> latest targetInfo
+        self.downloads = {}  # download guid -> handle, while the download runs
+        self.stop = None  # asyncio.Event, set inside start()
         self.last = time.time()  # last request other than ping
         self.keep = os.environ.get("PD_REQUIRE_EXISTING_DAEMON") == "1"  # provisioned: never idle-exit
         self._inflight = 0
@@ -481,243 +444,140 @@ class Daemon:
         self.own_targets = set()  # every targetId this daemon attached (Target.getTargets shows them attached)
         self.browser_sessions = set()  # sessions from Target.attachToBrowserTarget: browser-wide, like no session
 
-    def owner(self, key):
-        o = self.owners.setdefault(key, Owner())
-        o.seen = time.time()
-        return o
+    # --- tab registry ---
 
-    def _yours(self, o):
-        tabs = ", ".join(f"{t} {self.info.get(t, {}).get('url', '')}".strip() for t in o.tabs)
-        return f"Your tabs: {tabs or 'none'}."
+    def _register(self, tid, **flags):
+        """The tab for a page target, creating its handle on first sight."""
+        h = self.by_target.get(tid)
+        if h is None:
+            h = f"t{self.next_handle}"
+            self.next_handle += 1
+            self.tabs[h] = Tab(h, tid)
+            self.by_target[tid] = h
+        t = self.tabs[h]
+        for k, v in flags.items():
+            setattr(t, k, v)
+        if flags:
+            self._save()
+        return t
 
-    def _root(self, tid):
-        """The outermost known frame above a target: its tab when Chrome reports every parent."""
-        for _ in range(16):
-            parent = self.info.get(tid, {}).get("parentFrameId")
-            if not parent:
-                break
-            tid = parent
-        return tid
+    def _resolve(self, req, hold=True):
+        """The tab a request drives: its `tab`, else an explicit PD_OWNER's current tab."""
+        h = req.get("tab") or (self.owner_tab.get(req.get("owner")) if req.get("owner_explicit") else None)
+        if not h:
+            raise RuntimeError("no-tab: this script has no tab. Start it with new_tab(url), or use_tab('t3') / "
+                               "`paddock t3 <<'PY'` to continue in a tab you opened earlier. list_tabs() shows them.")
+        t = self.tabs.get(h) or (self.tabs.get(self.by_target[h]) if h in self.by_target else None)
+        if t is None:
+            raise RuntimeError(f"tab-unknown: there is no tab {h!r}. Nothing was sent. list_tabs() shows the open tabs.")
+        if t.gone:
+            raise RuntimeError(t.gone)
+        t.seen = time.time()
+        if hold and not t.held:
+            t.held = True
+            self._save()
+        return t
 
-    def _holder(self, tid):
-        """Who holds the tab now; an iframe or worker counts as its tab. A tab whose owner has
-        been idle for OWNER_IDLE is free to take."""
-        key = self.tab_owner.get(self._root(tid))
-        return key if key and time.time() - self.owners[key].seen <= OWNER_IDLE else None
-
-    def _visible(self, key, info):
-        """Target info as this owner may see it. Another agent's tab, and any iframe not known
-        to sit in one of this owner's tabs, keeps its keys but shows an empty url and title."""
-        tid = info.get("targetId")
-        if info.get("type") == "iframe":
-            hidden = self.tab_owner.get(self._root(tid)) != key
-        else:
-            hidden = self._holder(tid) not in (None, key)
-        return {**info, "url": "", "title": ""} if hidden else info
-
-    async def _frame_tab(self, key, o, tid):
-        """The tab of this owner that an iframe target sits in, or None when that cannot be shown."""
-        tid = self._root(tid)
-        if tid in self.tab_owner:
-            return tid if self.tab_owner[tid] == key else None
-        # No tab above it is known: its parent is a same-process frame, or Chrome sent no parent.
-        # The owner's current tab can still vouch for a frame that one of its iframe elements owns.
-        sid = o.tabs.get(o.current)
-        try:
-            return o.current if sid and await self.cdp.send_raw("DOM.getFrameOwner", {"frameId": tid}, session_id=sid) else None
-        except Exception:
-            return None
-
-    async def _take(self, key, tid, **how):
-        """Own a free tab. If an idle owner still held it, that owner learns it on its next
-        command and its session on the tab is detached, so it cannot keep driving the tab."""
-        old = self.tab_owner.get(tid, key)
-        sid = self.owners[old].tabs.get(tid) if old != key else None
-        if old != key:
-            self._drop(tid, "taken")
-        self._own(key, tid, **how)
-        if sid:
-            await _silent(self.cdp.send_raw("Target.detachFromTarget", {"sessionId": sid}))
-
-    def _taken(self, o, tid, what="tab"):
-        return {"error": f"tab-taken: {what} {tid} is driven by another agent. Nothing was sent. {self._yours(o)}"}
-
-    def _closed(self, o, tid, why="closed"):
-        url = self.info.get(tid, {}).get("url", "")
-        kind, what = GONE[why]
-        return f"{kind}: your tab {tid}{' ' + url if url else ''} {what}. Nothing was sent. {self._yours(o)} Call new_tab(url) or switch_tab(tab)."
-
-    def _mine(self, key, o, tid):
-        """None when the owner holds tid, else the error to return."""
-        if self.tab_owner.get(tid) == key:
-            return None
-        if self._holder(tid):
-            return self._taken(o, tid)
-        if tid in o.released:
-            return {"error": self._closed(o, tid, "idle")}
-        return {"error": f"tab {tid} is not yours; switch_tab() to it first"}
-
-    def _own(self, key, tid, current=True, created=False):
-        o = self.owners[key]
-        self.tab_owner[tid] = key
-        o.tabs.setdefault(tid, None)
-        o.released.discard(tid)
-        if created:
-            o.created.add(tid)
-        if current:
-            o.current = tid
-        self._save()
-
-    def _drop(self, tid, why="closed"):
-        """Forget a tab. If it was the owner's current tab, its next command learns it once."""
-        key = self.tab_owner.pop(tid, None)
-        if key is None:
-            return
-        o = self.owners[key]
-        sid = o.tabs.pop(tid, None)
-        self.session_owner.pop(sid, None)
-        if sid and sid == o.dialog_session:
-            o.dialog = None  # its dialog went with it
-        o.marks.pop(tid, None)
-        o.created.discard(tid)
-        if o.current == tid:
-            o.current, o.gone = None, self._closed(o, tid, why)
+    def _gone(self, t, why):
+        url = self.info.get(t.target, {}).get("url", "")
+        t.gone = f"tab-{why}: tab {t.handle}{' ' + url if url else ''} {why}. Nothing was sent. Open another with new_tab(url)."
+        self.by_session = {s: h for s, h in self.by_session.items() if h != t.handle}
+        t.session, t.dialog = None, None
+        for o, h in list(self.owner_tab.items()):
+            if h == t.handle:
+                del self.owner_tab[o]
         self._save()
 
     def _save(self):
-        state = {k: {"tabs": list(o.tabs), "current": o.current, "name": o.name, "marks": o.marks,
-                     "created": sorted(o.created)} for k, o in self.owners.items() if o.tabs}
+        state = {"next": self.next_handle, "owners": self.owner_tab,
+                 "tabs": {h: {"target": t.target, "held": t.held, "created": t.created, "mark": t.mark, "label": t.label}
+                          for h, t in self.tabs.items() if not t.gone and (t.held or t.mark)}}
         try:  # best effort: a full disk must not take the daemon down
             tmp = STATE.with_name(f"{STATE.name}.tmp")
             tmp.write_text(json.dumps(state))
             os.replace(tmp, STATE)
         except OSError as e:
-            log(f"save owners: {e}")
+            log(f"save tabs: {e}")
 
     def _load(self, pages):
-        """Owners keep their tabs, names and marks across daemon restarts."""
+        """Handles, marks and labels survive a daemon restart, so an agent's `use_tab('t3')` keeps working."""
         try:
             state = json.loads(STATE.read_text())
-            for key, saved in state.items():
-                o = self.owner(key)
-                o.name = saved.get("name")
-                for tid in saved.get("tabs", []):
-                    if tid in pages:
-                        self._own(key, tid, current=tid == saved.get("current"), created=tid in saved.get("created", []))
-                        if saved.get("marks", {}).get(tid) in MARKS:
-                            o.marks[tid] = saved["marks"][tid]
+            self.next_handle = max(self.next_handle, int(state.get("next", 1)))
+            for h, saved in (state.get("tabs") or {}).items():
+                if saved.get("target") in pages and re.fullmatch(r"t\d+", h):
+                    self.tabs[h] = Tab(h, saved["target"], held=bool(saved.get("held")), created=bool(saved.get("created")),
+                                       mark=saved.get("mark") if saved.get("mark") in MARKS else None, label=saved.get("label"))
+                    self.by_target[saved["target"]] = h
+            self.owner_tab = {o: h for o, h in (state.get("owners") or {}).items() if h in self.tabs}
         except FileNotFoundError:
             pass
         except Exception as e:  # a damaged file must never keep the daemon from starting
-            log(f"load owners: {e!r}")
+            log(f"load tabs: {e!r}")
 
-    async def _current(self, key, o):
-        """The owner's current tab. A fresh owner gets its own background tab, never the person's."""
-        async with o.lock:
-            if o.current is None:
-                tid = (await self.cdp.send_raw(
-                    "Target.createTarget", {"url": "about:blank", "background": True}))["targetId"]
-                self._own(key, tid, created=True)
-            return o.current
-
-    async def _session(self, key, o, tid):
-        """The owner's session on its tab, attached once on first use. A gone tab raises tab-closed."""
-        async with o.lock:
-            sid = o.tabs.get(tid)
-            if tid in o.tabs and sid is None:
+    async def _session(self, t):
+        """The tab's session, attached once on first use. A tab gone meanwhile raises its error."""
+        async with t.lock:
+            if t.session is None and not t.gone:
                 try:
-                    sid = (await self.cdp.send_raw("Target.attachToTarget", {"targetId": tid, "flatten": True}))["sessionId"]
+                    sid = (await self.cdp.send_raw("Target.attachToTarget", {"targetId": t.target, "flatten": True}))["sessionId"]
                 except RuntimeError as e:
                     if "No target with given id" not in str(e):
                         raise
-                    self._drop(tid)  # closed after it was taken, before first use
-                if tid in o.tabs:  # not closed while attaching
-                    o.tabs[tid], self.session_owner[sid] = sid, key
-                    self.own_targets.add(tid)
+                    self._gone(t, "closed")
+                else:
+                    t.session, t.world = sid, None
+                    self.by_session[sid] = t.handle
+                    self.own_targets.add(t.target)
                     await self._enable_default_domains(sid)
-                    self._mark(key, tid)
-            if tid not in o.tabs:
-                o.gone = None
-                raise RuntimeError(self._closed(o, tid))
-            return sid  # never None: a command without a session would run at browser level
+            if t.gone:
+                raise RuntimeError(t.gone)
+            return t.session
 
-    async def _switch(self, key, o, tid):
-        """Attach tid if needed and make it the owner's current tab, in one round of calls.
-        Only the current tab streams Network events, so a busy background tab cannot push the
-        current tab's events out of the owner's ring. The current tab moves only on success."""
-        old = o.tabs.get(o.current) if o.current != tid else None
-
-        async def network(verb, sid):
-            if sid:
-                await _silent(asyncio.wait_for(self.cdp.send_raw(f"Network.{verb}", session_id=sid), timeout=2))
-        sid, *_ = await asyncio.gather(self._session(key, o, tid), network("disable", old),
-                                       network("enable", old and o.tabs.get(tid)), return_exceptions=True)
-        if isinstance(sid, BaseException):
-            await network("enable", old)
-            raise sid
-        o.current = tid
-        self._save()
-        return sid
-
-    def _mark(self, key, tid, prefix=None):
-        """Show in the tab title which agent holds it and its mark, off the synchronous IPC path."""
-        o = self.owners[key]
-        if not tab_marker_enabled() or not o.tabs.get(tid):
-            return None
-        if prefix is None:
-            # A session id is no name: it would put id fragments into titles, history and page JS.
-            label = o.name or ("" if key == "default" or re.fullmatch(r"[0-9a-fA-F-]{16,}", key) else re.sub(r"\W", "", key)[:12])
-            prefix = f"\U0001F434{label}{MARKS.get(o.marks.get(tid), '')} "
-        return asyncio.create_task(_silent(asyncio.wait_for(
-            self.cdp.send_raw("Runtime.evaluate", {"expression": tab_marker_js(prefix)}, session_id=o.tabs[tid]),
-            timeout=2,
-        )))
-
-    async def _release(self, key, o, how="idle"):
-        """idle (OWNER_IDLE): the owner's current tab is left alone; its other tabs are given
-        back, detached and left open, unmarked ones with a clean title.
-        forget (OWNER_FORGET): the current tab is given back the same way.
-        done (release_tabs): everything is given back, and the unmarked tabs the owner opened
-        itself are closed, never the browser's last real page. PD_CLOSE_IDLE_TABS=1 closes
-        those on idle too, except the current tab."""
-        for tid, sid in list(o.tabs.items()):
-            if tid == o.current and how == "idle":
-                continue
-            close = how == "done" or (os.environ.get("PD_CLOSE_IDLE_TABS") == "1" and tid != o.current)
-            last = sum(i.get("type") == "page" and is_real_page(i) for i in self.info.values()) <= 1
-            closed = close and tid in o.created and tid not in o.marks and not last
-            if closed:
-                await _silent(self.cdp.send_raw("Target.closeTarget", {"targetId": tid}))
-                self.info.pop(tid, None)
-            elif sid:
-                if tid not in o.marks and (task := self._mark(key, tid, prefix="")):
-                    await task  # a marked tab keeps its title for the person
+    async def _detach(self, t):
+        async with t.lock:
+            if t.session:
+                sid, t.session = t.session, None
+                self.by_session = {s: h for s, h in self.by_session.items() if h != t.handle}
                 await _silent(self.cdp.send_raw("Target.detachFromTarget", {"sessionId": sid}))
-            self._drop(tid, "idle")
-            if not closed and how != "done":
-                o.released.add(tid)
-        if how == "done":
-            o.gone = None  # it gave its current tab back itself
+
+    def _only_page(self, t):
+        """Closing the browser's only page would close its window (or quit it): such a tab is left open."""
+        return not any(i.get("type") == "page" and tid != t.target for tid, i in self.info.items())
+
+    async def _release(self, t, close_created=True):
+        """Give a tab back: close it if an agent opened it and nobody marked it (never the browser's only
+        page), otherwise detach and leave it open for the person."""
+        if close_created and t.created and not t.mark and not self._only_page(t):
+            await _silent(self.cdp.send_raw("Target.closeTarget", {"targetId": t.target}))
+            self.info.pop(t.target, None)
+            self._gone(t, "closed")
+            return "closed"
+        await self._detach(t)
+        t.held, t.label = False, None
+        self._save()
+        return "released"
 
     async def sweep(self):
-        """Release owners idle longer than OWNER_IDLE, and their last tab after OWNER_FORGET;
-        forget idle owners that hold nothing.
+        """Detach tabs nobody drove for PD_TAB_IDLE (they keep their handle and are re-attached on use);
+        PD_CLOSE_IDLE_TABS=1 also closes the unmarked ones agents opened. Forget closed tabs after a day.
         Then an unused named local daemon exits after IDLE_EXIT without requests; a CDP daemon
         only if PD_IDLE_EXIT is set for it (its starter may come back hours later). Never the
-        default local one (Chrome would ask to Allow again), never a Cloud one (exit stops
-        the browser), never one a client requires to exist."""
-        for key, o in list(self.owners.items()):
-            idle = time.time() - o.seen
-            if idle <= OWNER_IDLE:
+        default local one (Chrome would ask to Allow again), never one a client requires to exist."""
+        now = time.time()
+        for h, t in list(self.tabs.items()):
+            idle = now - t.seen
+            if t.gone:
+                if idle > TAB_FORGET:
+                    del self.tabs[h]
+                    if self.by_target.get(t.target) == h:
+                        del self.by_target[t.target]
                 continue
-            if not o.tabs:
-                if not o.gone or idle > 2 * OWNER_FORGET:  # keep what a late returner must be told
-                    del self.owners[key]
-                continue
-            async with o.lock:  # never under a command that is attaching or opening a tab
-                idle = time.time() - o.seen  # the owner may have come back meanwhile
-                if idle > OWNER_IDLE:
-                    await self._release(key, o, "forget" if idle > OWNER_FORGET else "idle")
+            if idle > TAB_IDLE and t.session and t.network == 0:
+                if os.environ.get("PD_CLOSE_IDLE_TABS") == "1":
+                    await self._release(t)
+                else:
+                    await self._detach(t)
         may_exit = (BROWSER_KIND == "local" and NAME != "default") or (BROWSER_KIND == "cdp" and "PD_IDLE_EXIT" in os.environ)
         # PD_IDLE_TIMEOUT (exit_when_idle) replaces this exit when set: one idle clock per daemon.
         if may_exit and not self.keep and not self.idle_timeout and time.time() - self.last > IDLE_EXIT:
@@ -741,22 +601,26 @@ class Daemon:
             pass
 
     async def _enable_default_domains(self, session_id):
-        """Enable Page/DOM/Runtime/Network on a CDP session, in parallel, each bounded.
+        """Enable only what the harness itself needs, so the page sees nothing it could not see anyway.
 
-        Each fresh session starts with all domains disabled; without Network,
-        wait_for_network_idle() silently sees no events. Auto-attach makes Chrome
-        report each out-of-process iframe of the tab as Target.attachedToTarget on
-        this session, so wait_for_network_idle() can stop waiting for requests that
-        finish on the iframe's target. The children are not paused and get no domains enabled."""
+        Page: dialogs and load events. Network: wait_for_network_idle() must see requests that started
+        before it was called (neither is visible to page scripts). Auto-attach: Chrome reports each
+        out-of-process iframe and worker of the tab as Target.attachedToTarget on this session (not paused,
+        no domains enabled), so wait_for_network_idle() can stop waiting for requests that finish on the
+        iframe's target. Runtime and DOM are never enabled: Runtime.evaluate and DOM queries work without
+        them, and Runtime.enable is the best-known sign of an automation client."""
         async def send(method, params=None):
             try:
                 await asyncio.wait_for(self.cdp.send_raw(method, params, session_id=session_id), timeout=4)
             except Exception as e:
                 log(f"{method} on {session_id}: {e}")
         await asyncio.gather(
-            *(send(f"{d}.enable") for d in ("Page", "DOM", "Runtime", "Network")),
+            send("Page.enable"),
+            send("Network.enable"),
             send("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}),
         )
+
+    # --- events ---
 
     def _record_event(self, method, params, session_id=None):
         try:  # an error here would end the websocket reader and with it the daemon
@@ -765,52 +629,49 @@ class Daemon:
             log(f"event {method}: {e!r}")
 
     def _route_event(self, method, params, session_id=None):
-        key = self.session_owner.get(session_id)
-        if method == "Target.attachedToTarget" and key:
-            self.session_owner[params["sessionId"]] = key  # auto-attached iframes and workers
+        h = self.by_session.get(session_id)
+        if method == "Target.attachedToTarget" and h:
+            self.by_session[params["sessionId"]] = h  # auto-attached iframes and workers belong to their tab
         if method.startswith("Target.") and not session_id:
             return self._target_event(method, params)
         if not session_id or session_id in self.browser_sessions:
             # browser-level, such as downloads (also on a browser session that set the download behavior):
-            # only for the owner of the tab it came from
-            key = self.tab_owner.get(params.get("frameId")) or self.downloads.get(params.get("guid"))
-            if key and "guid" in params:
-                self.downloads[params["guid"]] = key
+            # only for the tab it came from
+            h = self.by_target.get(params.get("frameId")) or self.downloads.get(params.get("guid"))
+            if h and "guid" in params:
+                self.downloads[params["guid"]] = h
                 if params.get("state") in ("completed", "canceled"):
                     del self.downloads[params["guid"]]
-        if key not in self.owners:  # unknown session, or its owner was forgotten
+        t = self.tabs.get(h)
+        if t is None:
             return
-        o = self.owners[key]
-        o.events.append({"method": method, "params": params, "session_id": session_id})
-        if method == "Page.javascriptDialogOpening":
-            o.dialog, o.dialog_session = params, session_id
-        elif method == "Page.javascriptDialogClosed":
-            o.dialog = None
-        elif method in ("Page.loadEventFired", "Page.domContentEventFired"):
-            for tid, sid in o.tabs.items():
-                if sid == session_id:
-                    self._mark(key, tid)
+        t.events.append({"method": method, "params": params, "session_id": session_id})
+        if method == "Page.javascriptDialogOpening" and session_id == t.session:
+            t.dialog = params
+        elif method == "Page.javascriptDialogClosed" and session_id == t.session:
+            t.dialog = None
+        elif method == "Page.frameNavigated" and session_id == t.session and not (params.get("frame") or {}).get("parentId"):
+            t.world = None  # a new document: its isolated world is created on the next js()
 
     def _target_event(self, method, p):
         info = p.get("targetInfo") or {}
         tid = info.get("targetId") or p.get("targetId")
         if method in ("Target.targetCreated", "Target.targetInfoChanged"):
             self.info[tid] = info
-            opener = self.tab_owner.get(info.get("openerId"))
-            if method == "Target.targetCreated" and opener and info.get("type") == "page":
-                self._own(opener, tid, current=False)  # a popup belongs to its opener's owner; the person may have opened it
+            opener = self.tabs.get(self.by_target.get(info.get("openerId")))
+            if method == "Target.targetCreated" and opener and opener.held and info.get("type") == "page":
+                self._register(tid, held=True, created=True, label=opener.label)  # a popup an agent's tab opened
         elif method == "Target.targetDestroyed":
-            self._drop(tid)
+            if (t := self.tabs.get(self.by_target.get(tid))) and not t.gone:
+                self._gone(t, "closed")
             self.info.pop(tid, None)
-        elif method == "Target.targetCrashed" and (key := self.tab_owner.get(tid)):
-            o = self.owners[key]
-            if o.current == tid:
-                o.gone = f"tab-crashed: your tab {tid} {self.info.get(tid, {}).get('url', '')} crashed. Nothing was sent. Call goto_url(url) to reload it or new_tab(url)."
+        elif method == "Target.targetCrashed":
+            if (t := self.tabs.get(self.by_target.get(tid))) and not t.gone:
+                self._gone(t, "crashed")
         elif method == "Target.detachedFromTarget":
-            o = self.owners.get(self.session_owner.pop(p.get("sessionId"), None))
-            if o and o.tabs.get(tid) == p.get("sessionId"):
-                o.tabs[tid] = None  # reattached on next use
-
+            sid = p.get("sessionId")
+            if (t := self.tabs.get(self.by_session.pop(sid, None))) and t.session == sid:
+                t.session = None  # re-attached on next use
 
     async def _start_cdp_retrying_early_denials(self, url):
         """Open the CDP WebSocket; on local Chrome, retry a 403 that arrives at once.
@@ -839,7 +700,8 @@ class Daemon:
 
     async def start(self):
         self.stop = asyncio.Event()
-        url = self.cdp_ws = get_ws_url()
+        # get_ws_url() polls files and HTTP for up to 30 s: off the event loop, so nothing else stalls behind it.
+        url = self.cdp_ws = await asyncio.to_thread(get_ws_url)
         log(f"connecting to {_safe_connection_label(url)}")
         self.cdp = _PatientCDPClient(url) if BROWSER_KIND == "local" else CDPClient(url)
         if BROWSER_KIND == "local":
@@ -874,6 +736,8 @@ class Daemon:
         self._load({t["targetId"] for t in targets if t["type"] == "page"})
         log("connected")
 
+    # --- requests ---
+
     async def handle(self, req):
         if req.get("meta") == "ping":  # health checks are not activity
             return await self._handle(req)
@@ -906,6 +770,11 @@ class Daemon:
             log(f"idle shutdown failed, retrying after another idle period: {resp.get('error')}")
             self._last_request = time.monotonic()
 
+    def _active_tabs(self):
+        """Tabs an agent drove in the last TAB_ACTIVE seconds: a reason not to restart the daemon under them."""
+        now = time.time()
+        return sum(t.held and not t.gone and now - t.seen < TAB_ACTIVE for t in self.tabs.values())
+
     async def _handle(self, req):
         # Token guard for Windows TCP loopback: any local process can otherwise
         # connect and issue CDP commands. expected_token() is None on POSIX so
@@ -921,180 +790,220 @@ class Daemon:
         # `cdp` (redacted label + hashes) lets ensure_daemon() refuse a caller that asks this name for another browser.
         if meta == "ping":
             self.keep = self.keep or bool(req.get("keep"))
-            # `active` counts the other owners still using the daemon, so a protocol bump never restarts it under them.
-            active = sum(k != req.get("owner") and bool(o.tabs) and time.time() - o.seen < OWNER_IDLE for k, o in self.owners.items())
             urls = [u for u in (os.environ.get("PD_CDP_WS") or os.environ.get("PD_CDP_URL"), self.cdp_ws) if u]
             cdp = {"label": _safe_connection_label(urls[0]) if urls else None, "keys": sorted({k for u in urls for k in _cdp_keys(u)})}
-            return {"pong": True, "pid": os.getpid(), "browser_kind": BROWSER_KIND, "endpoint": ipc.endpoint_label(),
-                    "protocol": ipc.PROTOCOL, "active": active, "cdp": cdp}
+            pong = {"pong": True, "pid": os.getpid(), "browser_kind": BROWSER_KIND, "endpoint": ipc.endpoint_label(),
+                    "protocol": ipc.PROTOCOL, "active": self._active_tabs(), "cdp": cdp}
+            if req.get("health"):  # a real CDP round trip: a daemon whose browser connection died must not pass
+                try:
+                    await asyncio.wait_for(self.cdp.send_raw("Browser.getVersion"), timeout=3)
+                    pong["cdp_ok"] = True
+                except Exception:
+                    pong["cdp_ok"] = False
+            return pong
         self.last = time.time()
         if meta == "shutdown":
             ipc.clear_remote_marker(NAME)  # explicit stop: the name is free again
             self.stop.set()
             return {"ok": True}
-        key = req.get("owner") or "default"
-        o = self.owner(key)
         try:
-            return await (self._meta(key, o, meta, req) if meta else self._send(key, o, req))
+            return await (self._meta(meta, req) if meta else self._send(req))
         except Exception as e:
             return {"error": str(e)}
 
-    async def _meta(self, key, o, meta, req):
-        if meta == "drain_events":
-            out = list(o.events)
-            o.events.clear()
-            return {"events": out}
-        if meta == "pending_dialog":
-            return {"dialog": o.dialog}
-        if meta == "tabs":
-            pages = [t for t in (await self.cdp.send_raw("Target.getTargets"))["targetInfos"] if t["type"] == "page"]
-            return {"tabs": [{**self._visible(key, t), "owner": "you" if self.tab_owner.get(t["targetId"]) == key else "taken" if self._holder(t["targetId"]) else None,
-                              "mark": o.marks.get(t["targetId"])} for t in pages]}
-        if meta == "iframe_target":
-            for tid, info in list(self.info.items()):
-                if info.get("type") == "iframe" and req["url"] in info.get("url", "") \
-                        and o.current and await self._frame_tab(key, o, tid) == o.current:
-                    return {"target_id": tid}
-            return {"target_id": None}
-        if meta == "release_tabs":
-            async with o.lock:
-                await self._release(key, o, "done")
-            return {"released": True}
-        if meta == "name_session":
-            o.name = re.sub(r"\s+", "-", str(req.get("name") or "").strip())[:16] or None
-            for tid in o.tabs:
-                self._mark(key, tid)
+    def _tab_view(self, t, req):
+        info = self.info.get(t.target, {})
+        view = {"tab": t.handle, "url": info.get("url", ""), "title": info.get("title", "")}
+        if t.held:
+            view["held"] = True
+        if t.mark:
+            view["mark"] = t.mark
+        if t.label:
+            view["label"] = t.label
+        if req.get("tab") == t.handle:
+            view["current"] = True
+        return view
+
+    async def _meta(self, meta, req):
+        if meta == "new_tab":
+            cur = self.tabs.get(req.get("tab") or "")
+            if req.get("reuse") and cur and not cur.gone and cur.created and is_blank(self.info.get(cur.target, {}).get("url", "-")):
+                t = cur
+            else:
+                tid = (await self.cdp.send_raw("Target.createTarget", {"url": "about:blank", "background": True}))["targetId"]
+                self.info.setdefault(tid, {"targetId": tid, "type": "page", "url": "about:blank", "title": ""})
+                t = self._register(tid, held=True, created=True, label=req.get("label"))
+            await self._session(t)
+            if req.get("owner_explicit"):
+                self.owner_tab[req.get("owner")] = t.handle
+                self._save()
+            return {"tab": t.handle, "target_id": t.target}
+        if meta == "use_tab":
+            want = req.get("use") or ""
+            h = want if want in self.tabs else self.by_target.get(want)
+            if h is None and want and not re.fullmatch(r"t\d+", want):
+                try:  # a raw targetId of a tab the daemon has not handed out yet
+                    info = (await self.cdp.send_raw("Target.getTargetInfo", {"targetId": want}))["targetInfo"]
+                except Exception:
+                    info = {}
+                if info.get("type") == "page":
+                    self.info[want] = info
+                    h = self._register(want).handle
+            if h is None:
+                return {"error": f"tab-unknown: there is no tab {want!r}. Nothing was sent. list_tabs() shows the open tabs."}
+            t = self._resolve({"tab": h})
+            url = self.info.get(t.target, {}).get("url", "")
+            if req.get("url") and url != req["url"]:
+                return {"error": f"tab-changed: tab {h} now shows {url}, not {req['url']}. Nothing was sent. Call list_tabs() and pick again."}
+            await self._session(t)
+            if req.get("label"):
+                t.label = req["label"]
+            if req.get("owner_explicit"):
+                self.owner_tab[req.get("owner")] = h
             self._save()
-            return {"name": o.name}
+            if req.get("activate"):
+                await self.cdp.send_raw("Target.activateTarget", {"targetId": t.target})
+            return self._tab_view(t, {"tab": h})
+        if meta == "tabs":
+            pages = [i for i in (await self.cdp.send_raw("Target.getTargets"))["targetInfos"] if i["type"] == "page"]
+            for i in pages:
+                self.info[i["targetId"]] = i
+            return {"tabs": [self._tab_view(self._register(i["targetId"]), req) for i in pages]}
+        if meta == "release_tabs":
+            handles = req.get("tabs") or ([self._resolve(req, hold=False).handle] if req.get("tab") or req.get("owner_explicit") else [])
+            out = {}
+            for h in handles:
+                t = self.tabs.get(h)
+                out[h] = "gone" if t is None or t.gone else await self._release(t)
+            return {"released": out}
+        if meta == "close_tab":
+            t = self._resolve({**req, "tab": req.get("target") or req.get("tab")}, hold=False)
+            await self.cdp.send_raw("Target.closeTarget", {"targetId": t.target})
+            self._gone(t, "closed")
+            return {"closed": t.handle}
         if meta == "mark_tab":
-            tid, mark = req.get("target_id") or o.current, req.get("mark")
+            mark = req.get("mark")
             if mark not in (None, *MARKS):
                 return {"error": f"mark_tab: mark must be one of {sorted(MARKS)} or None, not {mark!r}"}
-            if err := self._mine(key, o, tid):
-                return err
-            if mark:
-                o.marks[tid] = mark
-            else:
-                o.marks.pop(tid, None)
-            self._mark(key, tid)
+            t = self._resolve({**req, "tab": req.get("target") or req.get("tab")})
+            t.mark = mark
             self._save()
-            return {"target_id": tid, "mark": mark}
+            return {"tab": t.handle, "mark": mark}
+        if meta == "name_session":
+            label = re.sub(r"\s+", "-", str(req.get("name") or "").strip())[:16] or None
+            if req.get("tab") or req.get("owner_explicit"):
+                self._resolve(req).label = label
+                self._save()
+            return {"name": label}
         if meta == "connection_status":
             await self.cdp.send_raw("Browser.getVersion")  # raises when the browser connection is dead
             page = None
-            if o.current:
-                info = (await self.cdp.send_raw("Target.getTargetInfo", {"targetId": o.current}))["targetInfo"]
+            try:
+                t = self._resolve(req, hold=False)
+            except RuntimeError:
+                t = None
+            if t:
+                info = (await self.cdp.send_raw("Target.getTargetInfo", {"targetId": t.target}))["targetInfo"]
                 if is_real_page(info):
-                    page = {"targetId": o.current, "title": info.get("title") or "(untitled)", "url": info.get("url") or ""}
-            return {"target_id": o.current, "session_id": o.tabs.get(o.current), "page": page}
-        if meta == "close_tab":
-            tid = req.get("target_id") or o.current
-            if tid is None:
-                return {"error": f"close_tab: you have no current tab. {self._yours(o)}"}
-            if err := self._mine(key, o, tid):
-                return err
-            await self.cdp.send_raw("Target.closeTarget", {"targetId": tid})
-            self._drop(tid)
-            return {"closed": tid}
-        if meta == "switch_tab":
-            tid = req["target_id"]
-            try:
-                info = (await self.cdp.send_raw("Target.getTargetInfo", {"targetId": tid}))["targetInfo"]
-            except Exception:
-                return {"error": f"tab-closed: tab {tid} does not exist. Nothing was sent. {self._yours(o)} Call list_tabs()."}
-            if self._holder(tid) not in (None, key):
-                return self._taken(o, tid)
-            if req.get("url") and info.get("url") != req["url"] and self.tab_owner.get(tid) != key:
-                return {"error": f"tab-changed: tab {tid} now shows {info.get('url')}, not {req['url']}. Nothing was sent. Call list_tabs() and pick again."}
-            o.gone = None
-            await self._take(key, tid, current=False)
-            sid = await self._switch(key, o, tid)
-            if req.get("activate"):
-                await self.cdp.send_raw("Target.activateTarget", {"targetId": tid})
-            return {"target_id": tid, "session_id": sid}
-        if meta == "set_session":
-            # Protocol-2 clients before 0.1.14 (browser-use pinned 0.1.13) switch tabs with a raw
-            # Target.attachToTarget, then this. Same as switch_tab, on the session the client attached.
-            tid, sid = req.get("target_id"), req.get("session_id")
-            if not tid:
-                return {"error": "set_session: target_id is required"}
-            try:
-                await self.cdp.send_raw("Target.getTargetInfo", {"targetId": tid})
-            except Exception:
-                return {"error": f"tab-closed: tab {tid} does not exist. Nothing was sent. {self._yours(o)} Call list_tabs()."}
-            if self._holder(tid) not in (None, key):
-                return self._taken(o, tid)
-            if sid and self.session_owner.get(sid, key) != key:
-                return self._taken(o, sid, "session")
-            o.gone = None
-            await self._take(key, tid, current=False)
-            async with o.lock:
-                if sid and tid in o.tabs and o.tabs[tid] is None:
-                    o.tabs[tid], self.session_owner[sid] = sid, key
-                    self.own_targets.add(tid)
-                    await self._enable_default_domains(sid)
-                    self._mark(key, tid)
-            return {"target_id": tid, "session_id": await self._switch(key, o, tid)}
-        if meta == "new_tab":
-            o.gone = None
-            reuse = req.get("reuse") and o.current and is_blank(self.info.get(o.current, {}).get("url", "-"))
-            tid = o.current if reuse else (await self.cdp.send_raw(
-                "Target.createTarget", {"url": "about:blank", "background": True}))["targetId"]
-            self._own(key, tid, current=False, created=not reuse)
-            return {"target_id": tid, "session_id": await self._switch(key, o, tid)}
-        if meta not in ("session", "current_tab"):
-            return {"error": f"unknown request {meta!r}: this daemon speaks protocol {ipc.PROTOCOL}; update paddock"}
-        if o.gone:
-            gone, o.gone = o.gone, None
-            return {"error": gone}
-        tid = await self._current(key, o)
+                    page = {"targetId": t.target, "title": info.get("title") or "(untitled)", "url": info.get("url") or ""}
+            return {"target_id": t and t.target, "session_id": t and t.session, "page": page}
+        if meta == "iframe_target":
+            t = self._resolve(req)
+            for tid, info in list(self.info.items()):
+                if info.get("type") == "iframe" and req["url"] in info.get("url", "") and await self._frame_tab(t, tid):
+                    return {"target_id": tid}
+            return {"target_id": None}
+        # Everything below acts on the request's tab.
+        t = self._resolve(req)
+        if meta == "drain_events":
+            out = list(t.events)
+            t.events.clear()
+            return {"events": out}
+        if meta == "pending_dialog":
+            return {"dialog": t.dialog}
+        if meta == "network":  # wait_for_network_idle() starting (on) or done: its tab stays attached meanwhile
+            t.network = max(0, t.network + (1 if req.get("on") else -1))
+            return {"session_id": await self._session(t), "watching": t.network}
         if meta == "session":
-            return {"session_id": await self._session(key, o, tid)}
-        info = (await self.cdp.send_raw("Target.getTargetInfo", {"targetId": tid}))["targetInfo"]
-        return {"targetId": tid, "url": info.get("url", ""), "title": info.get("title", "")}
+            return {"session_id": await self._session(t)}
+        if meta == "current_tab":
+            info = (await self.cdp.send_raw("Target.getTargetInfo", {"targetId": t.target}))["targetInfo"]
+            return {"tab": t.handle, "targetId": t.target, "url": info.get("url", ""), "title": info.get("title", "")}
+        return {"error": f"unknown request {meta!r}: this daemon speaks protocol {ipc.PROTOCOL}; run paddock --reload"}
 
-    async def _send(self, key, o, req):
+    async def _world(self, t, sid):
+        """The tab's isolated world: the page's DOM without its JS globals, invisible to page scripts."""
+        if t.world is None:
+            r = await self.cdp.send_raw("Page.createIsolatedWorld", {"frameId": t.target, "worldName": "pd"}, session_id=sid)
+            t.world = r["executionContextId"]
+        return t.world
+
+    async def _frame_tab(self, t, tid):
+        """True when iframe target `tid` sits inside tab `t`."""
+        root = tid
+        for _ in range(16):
+            parent = self.info.get(root, {}).get("parentFrameId")
+            if not parent:
+                break
+            root = parent
+        if root in self.by_target:
+            return self.by_target[root] == t.handle
+        # No tab above it is known: its parent is a same-process frame, or Chrome sent no parent.
+        # The tab can still vouch for a frame that one of its iframe elements owns.
+        try:
+            return bool(t.session and await self.cdp.send_raw("DOM.getFrameOwner", {"frameId": tid}, session_id=t.session))
+        except Exception:
+            return False
+
+    async def _send(self, req):
         method, params, sid = req["method"], req.get("params") or {}, req.get("session_id")
         if method.startswith("Target."):  # browser-level; never routed through a tab session
-            if method in GUARDED and self._holder(params.get("targetId")) not in (None, key):
-                return self._taken(o, params.get("targetId"))
-            if method == "Target.attachToTarget" and self.info.get(params.get("targetId"), {}).get("type") == "iframe" \
-                    and await self._frame_tab(key, o, params["targetId"]) is None:
-                return {"error": f"frame-not-yours: iframe {params['targetId']} is not known to be inside a tab you hold. "
-                                 "Nothing was sent. switch_tab() to its tab, then use iframe_target(url)."}
+            if method == "Target.attachToTarget" and self.info.get(params.get("targetId"), {}).get("type") == "iframe":
+                t = self._resolve(req)
+                if not await self._frame_tab(t, params["targetId"]):
+                    return {"error": f"frame-not-yours: iframe {params['targetId']} is not inside tab {t.handle}. "
+                                     "Nothing was sent. use_tab() its tab, then use iframe_target(url)."}
+                result = await self.cdp.send_raw(method, params)
+                self.by_session[result["sessionId"]] = t.handle
+                return {"result": result}
             result = await self.cdp.send_raw(method, params)
             if method == "Target.attachToBrowserTarget":
                 self.browser_sessions.add(result["sessionId"])
             elif method == "Target.attachToTarget":
-                self.session_owner.setdefault(result["sessionId"], key)
                 self.own_targets.add(params.get("targetId"))
                 if self.info.get(params.get("targetId"), {}).get("type") == "page":
-                    await self._take(key, params["targetId"], current=False)  # a raw attach takes the tab like switch_tab
-            elif method == "Target.getTargets":
-                result = {**result, "targetInfos": [self._visible(key, t) for t in result.get("targetInfos", [])]}
-            elif method == "Target.getTargetInfo":
-                result = {**result, "targetInfo": self._visible(key, result.get("targetInfo", {}))}
+                    self.by_session[result["sessionId"]] = self._register(params["targetId"], held=True).handle
             return {"result": result}
         if sid:  # an explicit session gets exactly that session, never a redirect
-            if self.session_owner.get(sid, key) != key:
-                return self._taken(o, sid, "session")
             return {"result": await self.cdp.send_raw(method, params, session_id=sid)}
-        if o.gone:
-            gone, o.gone = o.gone, None
-            return {"error": gone}
-        tid = await self._current(key, o)
-        sid = await self._session(key, o, tid)
-        try:
-            return {"result": await self.cdp.send_raw(method, params, session_id=sid)}
-        except Exception as e:
-            if "Session with given id not found" not in str(e):
+        t = self._resolve(req)
+        isolated = req.get("world") == "isolated" and method == "Runtime.evaluate"
+        retries = TRANSIENT_RETRIES if (req.get("retry") or method in IDEMPOTENT) else 0
+        attempt, reattached, fresh_world = 0, False, False
+        while True:
+            sid = await self._session(t)
+            try:
+                if isolated:
+                    params = {**params, "contextId": await self._world(t, sid)}
+                return {"result": await self.cdp.send_raw(method, params, session_id=sid)}
+            except Exception as e:
+                msg = str(e)
+                if isolated and not fresh_world and ("Cannot find context" in msg or "No frame" in msg):
+                    fresh_world, t.world = True, None  # the document changed before Page.frameNavigated arrived
+                    continue
+                if "Session with given id not found" in msg and not reattached:
+                    log(f"stale session {sid}, re-attaching {t.handle}")  # the same tab once, never another tab
+                    reattached = True
+                    async with t.lock:
+                        if t.session == sid:
+                            self.by_session.pop(sid, None)
+                            t.session = None
+                    continue
+                if attempt < retries and any(s in msg for s in TRANSIENT_ERRORS):
+                    attempt += 1
+                    await asyncio.sleep(0.15 * attempt)  # a navigation is swapping the document: let it commit
+                    continue
                 raise
-        log(f"stale session {sid}, re-attaching {tid}")  # the same tab once, never another tab
-        async with o.lock:
-            if o.tabs.get(tid) == sid:
-                o.tabs[tid] = None
-        sid = await self._session(key, o, tid)  # raises tab-closed when the tab is gone
-        return {"result": await self.cdp.send_raw(method, params, session_id=sid)}
 
 
 def _ipc_handler(d):

@@ -25,9 +25,10 @@ PAGE = b"""<!doctype html><html><head><title>bench</title></head><body>
 </body></html>"""
 
 OPEN = """
-new_tab("{base}/form?agent={aid}")
+import json
+h = new_tab("{base}/form?agent={aid}")
 wait_for_load()
-print("{{}}")
+print(json.dumps({{"tab": h}}))
 """
 
 ROUND = """
@@ -38,6 +39,11 @@ r = js("(()=>{{const b=document.getElementById('go').getBoundingClientRect();ret
 click_at_xy(r[0], r[1])
 print(json.dumps({{"url": info["url"], "out": js("document.getElementById('out').textContent")}}))
 """
+
+
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        pass  # a client that went away mid-response is not a benchmark result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,7 +86,7 @@ def main():
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = Server(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     home = tempfile.mkdtemp(prefix="pd-bench-")
@@ -102,10 +108,12 @@ def main():
             e.update({"CLAUDE_CODE_SESSION_ID": session, "CLAUDE_CODE_CHILD_SESSION": "1"})
         return e
 
-    def call(i, code):
+    def call(i, code, tab=None):
         t = time.monotonic()
+        # Paddock: the script continues in its own tab (`paddock t3`). Upstream has no such argument.
+        argv = [sys.executable, "-m", f"{a.module}.run"] + ([tab] if tab and a.module == "paddock" else [])
         try:
-            out = subprocess.run([sys.executable, "-m", f"{a.module}.run"], input=code, env=agent_env(i),
+            out = subprocess.run(argv, input=code, env=agent_env(i),
                                  capture_output=True, text=True, timeout=a.timeout)
         except subprocess.TimeoutExpired:
             return time.monotonic() - t, None, "timeout"
@@ -125,11 +133,12 @@ def main():
 
     def agent(i):
         aid = f"a{i}"
-        dt, _, err = call(i, OPEN.format(base=base, aid=aid))
+        dt, out, err = call(i, OPEN.format(base=base, aid=aid))
+        tab = (out or {}).get("tab")
         with lock:
             results.append((i, "open", dt, err))
         for rnd in range(a.rounds):
-            dt, out, err = call(i, ROUND.format(aid=aid, rnd=rnd))
+            dt, out, err = call(i, ROUND.format(aid=aid, rnd=rnd), tab)
             if not err:
                 if f"agent={aid}" not in out["url"]:
                     err = f"collision: on {out['url'].split('?')[-1]}"

@@ -3,7 +3,7 @@
 Core helpers live here. Agent-editable helpers live in
 PD_AGENT_WORKSPACE/agent_helpers.py.
 """
-import base64, importlib.util, json, math, mimetypes, os, sys, time, urllib.request
+import base64, contextvars, json, math, os, sys, time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -38,7 +38,12 @@ _load_env()
 
 NAME = os.environ.get("PD_NAME", "default")
 SOCK = ipc.sock_addr(NAME)
-OWNER = ipc.owner()  # each owner drives only its own tabs
+OWNER = ipc.owner()
+OWNER_EXPLICIT = bool(os.environ.get("PD_OWNER"))  # an agent that names itself keeps one current tab across calls
+# This script's tab: set by new_tab()/use_tab(), or `paddock t3` (PD_TAB). A ContextVar, so the MCP server
+# can give each concurrent tool call its own tab.
+_TAB = contextvars.ContextVar("paddock_tab", default=os.environ.get("PD_TAB") or None)
+_LABEL = os.environ.get("PD_LABEL") or None  # shown by list_tabs() for tabs this agent opens
 INTERNAL = ("chrome://", "chrome-untrusted://", "devtools://", "chrome-extension://", "about:")
 IPC_CONNECT_TIMEOUT_SECONDS = 5.0
 DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS = 5.0
@@ -78,7 +83,7 @@ def _send(req, response_timeout=DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS):
     try:
         c.settimeout(response_timeout)
         try:
-            r = ipc.request(c, token, {**req, "owner": OWNER})
+            r = ipc.request(c, token, {"owner": OWNER, "owner_explicit": OWNER_EXPLICIT, "tab": _TAB.get(), **req})
         except TimeoutError as e:
             # Carry the detail on the exception itself. Raising the bare class
             # left str(exc) empty, so every caller that reported the error had
@@ -93,35 +98,19 @@ def _send(req, response_timeout=DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS):
     return r
 
 
-def cdp(method, session_id=None, _response_timeout=None, **params):
-    """Raw CDP. cdp('Page.navigate', url='...'), cdp('DOM.getDocument', depth=-1)."""
+def cdp(method, session_id=None, _response_timeout=None, _retry=False, _world=None, **params):
+    """Raw CDP on this script's tab. cdp('Page.navigate', url='...'), cdp('DOM.getDocument', depth=-1)."""
     if _response_timeout is None:
         _response_timeout = SLOW_IPC_RESPONSE_TIMEOUT_SECONDS if method in SLOW_CDP_METHODS else DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS
-    return _send(
-        {"method": method, "params": params, "session_id": session_id},
-        response_timeout=_response_timeout,
-    ).get("result", {})
+    req = {"method": method, "params": params, "session_id": session_id}
+    if _retry:
+        req["retry"] = True  # read-only: the daemon may repeat it while a navigation swaps the document
+    if _world:
+        req["world"] = _world
+    return _send(req, response_timeout=_response_timeout).get("result", {})
 
 
 def drain_events():  return _send({"meta": "drain_events"})["events"]
-
-
-def _shares_parents_owner():
-    """A sub-agent inherits its parent's session id, so without PD_OWNER it is its parent's owner."""
-    return not os.environ.get("PD_OWNER") and os.environ.get("CLAUDE_CODE_CHILD_SESSION") == "1"
-
-
-def _refuse_for_shared_owner(what):
-    if _shares_parents_owner():
-        raise RuntimeError(f"owner-shared: {what} refused, because a sub-agent without PD_OWNER would act on its "
-                           "parent's tabs. Nothing was sent. Set PD_OWNER=<name> for this agent and retry.")
-
-
-def _warn_shared_owner():
-    """A sub-agent inherits its parent's session id, so without PD_OWNER it drives its parent's
-    tabs. Said on every call: siblings share the id, so "once" would reach only one of them."""
-    if _shares_parents_owner():
-        print("paddock: sub-agent without PD_OWNER shares its parent's tabs; prefix commands with PD_OWNER=<name>", file=sys.stderr)
 
 
 def _js_snippet(expression, limit=160):
@@ -176,9 +165,12 @@ def _runtime_value(response, expression):
     return None
 
 
-def _runtime_evaluate(expression, session_id=None, await_promise=False):
+def _runtime_evaluate(expression, session_id=None, await_promise=False, retry=False, world="isolated"):
+    """world="isolated": a world of the harness's own, sharing the DOM but not the page's JS globals,
+    so the page cannot see what runs there. world="page": the page's own JS context."""
     try:
-        r = cdp("Runtime.evaluate", session_id=session_id, expression=expression, returnByValue=True, awaitPromise=await_promise)
+        r = cdp("Runtime.evaluate", session_id=session_id, _retry=retry, _world=None if session_id or world == "page" else world,
+                expression=expression, returnByValue=True, awaitPromise=await_promise)
     except TimeoutError as e:
         raise RuntimeError(f"Runtime.evaluate timed out; expression: {_js_snippet(expression)}") from e
     return _runtime_value(r, expression)
@@ -221,7 +213,7 @@ def page_info():
         dialog = _send({"meta": "pending_dialog"}).get("dialog")
         if dialog:
             return {"dialog": dialog}
-        raw = _runtime_evaluate(_PAGE_INFO_JS)
+        raw = _runtime_evaluate(_PAGE_INFO_JS, retry=True)
         if raw:
             return json.loads(raw)
         if time.monotonic() >= deadline:
@@ -391,7 +383,7 @@ def scroll(x, y, dy=-300, dx=0):
 def capture_screenshot(path=None, full=False, max_dim=None):
     """Save a PNG of the current viewport. Set max_dim=1800 on a 2× display to
     keep the file under the 2000px-per-side limit some image-aware LLMs enforce."""
-    path = path or str(ipc._TMP / "shot.png")
+    path = path or str(ipc._TMP / f"shot-{_TAB.get() or OWNER}.png")  # per tab: parallel agents never overwrite each other
     try:
         r = cdp(
             "Page.captureScreenshot",
@@ -413,6 +405,162 @@ def capture_screenshot(path=None, full=False, max_dim=None):
     return path
 
 
+# --- snapshot: the page as compact text, with refs to act on ---
+# Runs in the harness's isolated world, so the refs it keeps (window.__pd there) are invisible to the page.
+_SNAPSHOT_JS = r"""((limit, diff) => {
+const S = window.__pd || (window.__pd = {refs: new Map(), ids: new WeakMap(), n: 0, last: null});
+const ROLES = new Set(["button","link","checkbox","radio","tab","menuitem","menuitemcheckbox","menuitemradio","option",
+  "switch","textbox","combobox","searchbox","slider","spinbutton","treeitem","listbox"]);
+const clip = (s, n = 80) => { s = (s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const roleOf = e => {
+  const r = (e.getAttribute("role") || "").split(" ")[0];
+  if (ROLES.has(r)) return r;
+  const t = e.tagName, type = (e.getAttribute("type") || "text").toLowerCase();
+  if (t === "A" && e.hasAttribute("href")) return "link";
+  if (t === "BUTTON" || t === "SUMMARY") return "button";
+  if (t === "SELECT") return "combobox";
+  if (t === "TEXTAREA") return "textbox";
+  if (t === "INPUT") {
+    if (type === "hidden") return null;
+    if (["button","submit","reset","image"].includes(type)) return "button";
+    if (type === "checkbox" || type === "radio") return type;
+    if (type === "range") return "slider";
+    if (type === "file") return "file";
+    return "textbox";
+  }
+  if (e.isContentEditable && !(e.parentElement && e.parentElement.isContentEditable)) return "textbox";
+  if (e.hasAttribute("onclick") || (e.hasAttribute("tabindex") && e.getAttribute("tabindex") !== "-1")) return "clickable";
+  return null;
+};
+const nameOf = e => {
+  const by = e.getAttribute("aria-labelledby");
+  const labelled = by && by.split(/\s+/).map(id => document.getElementById(id)).filter(Boolean).map(n => n.innerText).join(" ");
+  const label = e.labels && e.labels.length ? e.labels[0].innerText : "";
+  const img = e.querySelector && e.querySelector("img[alt]");
+  return clip(e.getAttribute("aria-label") || labelled || label || e.getAttribute("placeholder") || e.getAttribute("title")
+    || e.getAttribute("alt") || (e.tagName === "INPUT" && ["button","submit","reset"].includes(e.type) ? e.value : "")
+    || e.innerText || (img && img.alt) || e.getAttribute("name") || "");
+};
+const visible = e => {
+  const r = e.getBoundingClientRect();
+  if (r.width < 1 || r.height < 1) return false;
+  return e.checkVisibility ? e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) : getComputedStyle(e).visibility !== "hidden";
+};
+const lines = [];
+let more = 0;
+const visit = root => {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  for (let e = walker.currentNode; e; e = walker.nextNode()) {
+    if (e.nodeType !== 1) continue;
+    if (e.shadowRoot) visit(e.shadowRoot);
+    const h = /^H[1-3]$/.test(e.tagName);
+    const role = h ? null : roleOf(e);
+    if (!h && !role) continue;
+    if (!visible(e)) continue;
+    if (lines.length >= limit) { more++; continue; }
+    if (h) { lines.push(e.tagName.toLowerCase() + ' "' + clip(e.innerText) + '"'); continue; }
+    let id = S.ids.get(e);
+    if (!id) { id = "r" + (++S.n); S.ids.set(e, id); }
+    S.refs.set(id, new WeakRef(e));
+    let line = "[" + id + "] " + role + ' "' + nameOf(e) + '"';
+    if (role === "textbox" || role === "searchbox" || role === "combobox" || role === "slider" || role === "spinbutton") {
+      const v = e.tagName === "SELECT" ? (e.selectedOptions[0] ? e.selectedOptions[0].text : "") : e.isContentEditable ? e.innerText : e.value;
+      if (v) line += " = " + JSON.stringify(e.type === "password" ? "•••" : clip(v, 60));
+    }
+    const state = [];
+    if (e.checked || e.getAttribute("aria-checked") === "true") state.push("checked");
+    if (e.getAttribute("aria-selected") === "true") state.push("selected");
+    if (e.getAttribute("aria-expanded")) state.push(e.getAttribute("aria-expanded") === "true" ? "expanded" : "collapsed");
+    if (e.disabled || e.getAttribute("aria-disabled") === "true") state.push("disabled");
+    if (state.length) line += " (" + state.join(", ") + ")";
+    lines.push(line);
+  }
+};
+visit(document.body || document.documentElement);
+if (more) lines.push("… " + more + " more: snapshot(limit=" + (limit * 2) + ")");
+const prev = S.last;
+S.last = lines;
+if (diff && prev) {
+  const was = new Set(prev), now = new Set(lines);
+  const out = prev.filter(l => !now.has(l)).map(l => "- " + l).concat(lines.filter(l => !was.has(l)).map(l => "+ " + l));
+  return out.length ? out.join("\n") : "(no change)";
+}
+return lines.join("\n");
+})"""
+
+_REF_JS = r"""((ref, action, text) => {
+const S = window.__pd, w = S && S.refs.get(ref), e = w && w.deref();
+if (!e || !e.isConnected) return {error: "ref-stale: " + ref + " is gone (the page changed or navigated). Call snapshot() again."};
+if (action === "select") {
+  const opt = [...e.options].find(o => o.text.trim() === text || o.value === text);
+  if (!opt) return {error: "no option " + JSON.stringify(text) + " in " + ref + "; options: " + [...e.options].map(o => o.text.trim()).join(" | ")};
+  e.value = opt.value;
+  e.dispatchEvent(new Event("input", {bubbles: true}));
+  e.dispatchEvent(new Event("change", {bubbles: true}));
+  return {value: opt.text};
+}
+e.scrollIntoView({block: "center", inline: "center", behavior: "instant"});
+if (action === "focus") {
+  e.focus();
+  if ((e.tagName === "INPUT" || e.tagName === "TEXTAREA") && e.select) e.select();
+  else if (e.isContentEditable) { const r = document.createRange(); r.selectNodeContents(e); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+  return {tag: e.tagName};
+}
+if (action === "value") return {value: e.isContentEditable ? e.innerText : e.value};
+// An inline element that wraps has one box per line: its bounding box's center can be on another element.
+const boxes = [...e.getClientRects()].filter(b => b.width > 0 && b.height > 0);
+const inside = n => { for (; n; n = n.parentNode || n.host) if (n === e) return true; return false; };
+let best = null;
+for (const b of boxes.length ? boxes : [e.getBoundingClientRect()]) {
+  const x = b.left + b.width / 2, y = b.top + b.height / 2, top = document.elementFromPoint(x, y);
+  if (inside(top)) return {x, y, covered: null};
+  best = best || {x, y, top};
+}
+let n = e;
+while (n && n !== best.top) n = n.parentNode || n.host;  // the hit is an ancestor (a label around it): not covered
+return {x: best.x, y: best.y, covered: !best.top || n ? null : best.top.tagName.toLowerCase() + (best.top.id ? "#" + best.top.id : "")};
+})"""
+
+
+def snapshot(diff=False, limit=300):
+    """The page as compact text: one line per visible interactive element, `[r12] button "Save"`,
+    plus h1-h3 headings. Act on refs with click("r12"), fill("r7", "text"), select("r3", "UK").
+    diff=True returns only the lines that changed since the last snapshot of this page."""
+    return _runtime_evaluate(f"{_SNAPSHOT_JS}({int(limit)}, {json.dumps(bool(diff))})", retry=True)
+
+
+def _ref(ref, action, text=None):
+    r = _runtime_evaluate(f"{_REF_JS}({json.dumps(ref)}, {json.dumps(action)}, {json.dumps(text)})")
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r
+
+
+def click(ref, button="left", clicks=1):
+    """Click element `ref` from snapshot(): scrolls it into view, then a real mouse click at its center.
+    Prints a warning when another element covers that point (an overlay or cookie banner)."""
+    r = _ref(ref, "point")
+    if r.get("covered"):
+        print(f"click {ref}: covered by {r['covered']}")
+    click_at_xy(r["x"], r["y"], button=button, clicks=clicks)
+
+
+def fill(ref, text):
+    """Replace the value of input/textarea/contenteditable `ref` with `text` (select all + one insertText,
+    which frameworks see as real input). Returns the value the page kept."""
+    _ref(ref, "focus")
+    if text:
+        cdp("Input.insertText", text=text)
+    else:
+        press_key("Delete")
+    return _ref(ref, "value")["value"]
+
+
+def select(ref, option):
+    """Choose `option` (its visible text or value) in <select> `ref`. Returns the chosen option's text."""
+    return _ref(ref, "select", option)["value"]
+
+
 # --- tabs ---
 def _is_agent_startup_placeholder(title, url):
     url = str(url or "")
@@ -421,29 +569,27 @@ def _is_agent_startup_placeholder(title, url):
     )
 
 
+def _tab_handle(tab):
+    """A handle ("t3"), a raw targetId, or a tab dict from list_tabs()/current_tab()."""
+    if isinstance(tab, dict):
+        return tab.get("tab") or tab.get("targetId") or tab.get("target_id")
+    return tab
+
+
 def list_tabs(include_chrome=True):
-    """Every tab with its owner: "you" (with your mark), None (the person's, free
-    to switch_tab) or "taken" (another agent's, shown without title or url)."""
+    """Every open tab: {tab, url, title} plus held (an agent drives it), mark, label, and
+    current (this script's tab). The person's tabs have no `held`; use_tab() takes one."""
     out = []
     for t in _send({"meta": "tabs"})["tabs"]:
-        url = t.get("url", "")
-        if _is_agent_startup_placeholder(t.get("title", ""), url): continue
-        if not include_chrome and url.startswith(INTERNAL): continue
-        tab = {"targetId": t["targetId"], "target_id": t["targetId"], "owner": t["owner"]}
-        # another agent's tab keeps the keys 0.1.13 gave every tab, empty, so t["url"] still works
-        taken = t["owner"] == "taken"
-        tab.update(title="" if taken else t.get("title", ""), url="" if taken else url)
-        if t.get("mark"):
-            tab["mark"] = t["mark"]
-        out.append(tab)
+        if _is_agent_startup_placeholder(t.get("title", ""), t.get("url", "")): continue
+        if not include_chrome and t.get("url", "").startswith(INTERNAL): continue
+        out.append(t)
     return out
 
-def release_tabs():
-    """Call when your task is done: closes the unmarked tabs you opened, gives back the
-    tabs you took from the person, and leaves marked tabs open for them. Only when the
-    whole task is finished and no follow-up or approval is pending."""
-    _refuse_for_shared_owner("release_tabs")
-    _send({"meta": "release_tabs"})
+def release_tabs(*tabs):
+    """Call when the task is finished and nothing is pending: the unmarked tabs agents opened
+    close, the others are given back and stay open. Default: this script's tab."""
+    return _send({"meta": "release_tabs", "tabs": [_tab_handle(t) for t in tabs]})["released"]
 
 def list_browsers():
     """Running browsers, one per daemon name: [{name, kind, endpoint, current}]."""
@@ -465,74 +611,67 @@ def use_browser(name):
     return name
 
 def name_session(name):
-    """Name your session. Your tabs' titles show it, so the person sees which agent holds which tab."""
+    """Label this script's tab, so list_tabs() shows which agent drives it."""
     return _send({"meta": "name_session", "name": name})["name"]
 
-def mark_tab(tab, mark):
-    """mark="deliverable": the tab stays open for the person when you are done.
-    mark="handoff": the person should act in it now. None clears the mark.
-    Unmarked tabs are released when you go idle; unmarked tabs you opened are closed."""
-    return _send({"meta": "mark_tab", "target_id": _target_id(tab), "mark": mark})["mark"]
+def mark_tab(tab=None, mark="deliverable"):
+    """mark="deliverable": the tab stays open for the person when you release it.
+    mark="handoff": the person should act in it now. None clears the mark. Default tab: this script's."""
+    return _send({"meta": "mark_tab", "target": _tab_handle(tab), "mark": mark})["mark"]
 
 def current_tab():
-    """Your current tab. A fresh owner gets its own background tab, never the person's."""
-    r = _send({"meta": "current_tab"})
-    return {
-        "targetId": r["targetId"],
-        "target_id": r["targetId"],
-        "url": r["url"],
-        "title": r["title"],
-    }
+    """This script's tab: {tab, targetId, url, title}."""
+    return _send({"meta": "current_tab"})
 
-def _target_id(target):
-    """Accept a raw target id or a tab dict returned by the helpers."""
-    return (target.get("targetId") or target.get("target_id")) if isinstance(target, dict) else target
+def activate_tab(tab=None):
+    """Bring a tab to the front in Chrome. Only when the person asks to see it: it steals focus."""
+    target = _send({"meta": "current_tab", "tab": _tab_handle(tab) or _TAB.get()})["targetId"]
+    cdp("Target.activateTarget", targetId=target)
+    return target
 
-def activate_tab(target):
-    """Make a target the visible Chrome tab.
+def use_tab(tab, activate=False):
+    """Make `tab` ("t3", a targetId, or a dict from list_tabs()) this script's tab, without
+    changing Chrome's visible tab unless activate=True. A dict from list_tabs() fails with
+    tab-changed if the tab's url moved since. Returns the handle."""
+    req = {"meta": "use_tab", "use": _tab_handle(tab), "activate": activate}
+    if isinstance(tab, dict) and tab.get("url"):
+        req["url"] = tab["url"]
+    if _LABEL:
+        req["label"] = _LABEL
+    h = _send(req)["tab"]
+    _TAB.set(h)
+    return h
 
-    This is intentionally separate from switch_tab(): attaching the agent to a
-    target does not require taking over the user's visible Chrome tab.
-    """
-    target_id = _target_id(target)
-    cdp("Target.activateTarget", targetId=target_id)
-    return target_id
-
-def switch_tab(target, activate=False):
-    """Take a tab and make it your current one, without changing Chrome's visible
-    tab unless activate=True. Another agent's tab fails with tab-taken. A dict
-    from list_tabs() also fails with tab-changed if the tab's url moved since."""
-    req = {"meta": "switch_tab", "target_id": _target_id(target), "activate": activate}
-    if isinstance(target, dict) and target.get("url"):
-        req["url"] = target["url"]
-    return _send(req)["session_id"]
+switch_tab = use_tab  # browser-harness name
 
 def new_tab(url="about:blank"):
-    """Open a background tab you own and make it current. With a url, an empty current tab is reused."""
+    """Open a background tab and make it this script's tab. Returns its handle ("t3"):
+    later calls continue in it with use_tab("t3") or `paddock t3 <<'PY'`."""
     # Always create blank, then goto: passing url to createTarget races with
     # attach, so the brief about:blank is "complete" by the time the caller
     # polls and wait_for_load() returns before navigation actually starts.
-    tid = _send({"meta": "new_tab", "reuse": url != "about:blank"})["target_id"]
+    req = {"meta": "new_tab", "reuse": url != "about:blank"}
+    if _LABEL:
+        req["label"] = _LABEL
+    h = _send(req)["tab"]
+    _TAB.set(h)
     if url != "about:blank":
         goto_url(url)
-    print(f"new_tab: {tid} {url}")
-    return tid
+    print(f"tab {h}")
+    return h
 
-def close_tab(target=None):
-    """Close one of your tabs, the current one by default. Accepts a target id or a tab dict."""
-    _refuse_for_shared_owner("close_tab")
-    return _send({"meta": "close_tab", "target_id": _target_id(target)})["closed"]
+def close_tab(tab=None):
+    """Close a tab, this script's by default."""
+    return _send({"meta": "close_tab", "target": _tab_handle(tab)})["closed"]
 
 
 def ensure_real_tab():
-    """Your current tab, opening your own background tab if you have none. Never takes the person's tab."""
+    """This script's tab. Raises no-tab when it has none: open one with new_tab(url)."""
     return current_tab()
 
 def iframe_target(url_substr):
-    """First cross-origin iframe inside your current tab whose URL contains `url_substr`.
-    Use with js(..., target_id=...). Never an iframe of another tab."""
+    """targetId of an out-of-process iframe in this script's tab whose url contains url_substr, or None."""
     return _send({"meta": "iframe_target", "url": url_substr})["target_id"]
-
 
 
 # --- utility ---
@@ -543,7 +682,7 @@ def wait_for_load(timeout=15.0):
     """Poll document.readyState == 'complete' or timeout."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if js("document.readyState") == "complete": return True
+        if _runtime_evaluate("document.readyState", retry=True) == "complete": return True
         time.sleep(0.3)
     return False
 
@@ -601,7 +740,17 @@ def wait_for_network_idle(timeout=10.0, idle_ms=500):
     last_activity = time.time()
     inflight = {}  # requestId -> frameId
     children = {}  # sessionId -> targetId of the tab's attached iframes (== their frameId) and workers
-    active_session = _send({"meta": "session"}).get("session_id")
+    active_session = _send({"meta": "network", "on": True}).get("session_id")
+    try:
+        return _network_idle_loop(deadline, last_activity, inflight, children, active_session, idle_ms)
+    finally:
+        try:
+            _send({"meta": "network", "on": False})
+        except Exception:
+            pass
+
+
+def _network_idle_loop(deadline, last_activity, inflight, children, active_session, idle_ms):
     while time.time() < deadline:
         for e in drain_events():
             if e.get("session_id") != active_session:
@@ -628,10 +777,12 @@ def wait_for_network_idle(timeout=10.0, idle_ms=500):
         time.sleep(0.1)
     return False
 
-def js(expression, target_id=None):
-    """Run JS in the attached tab (default) or inside an iframe target (via iframe_target()).
-    A `target_id` that is a free tab takes that tab for you, like switch_tab() without
-    making it current; an iframe must be inside a tab you hold.
+def js(expression, target_id=None, world="isolated"):
+    """Run JS in this script's tab, or inside an iframe target (via iframe_target()).
+
+    world="isolated" (default): the page's DOM, in a JS world of the harness's own, so page
+    scripts cannot see the variables you create or tell that anything ran. world="page": the
+    page's own JS context, for reading its globals (window.__NEXT_DATA__, app state).
 
     Expressions are evaluated as-is first. If Chrome reports an illegal top-level
     `return`, the snippet is retried inside a function wrapper, so both
@@ -640,7 +791,7 @@ def js(expression, target_id=None):
     """
     sid = cdp("Target.attachToTarget", targetId=target_id, flatten=True)["sessionId"] if target_id else None
     try:
-        result = _js_evaluate(expression, sid)
+        result = _js_evaluate(expression, sid, world)
     except BaseException:
         # Keep the evaluation error; a detach failure here must not replace it.
         if sid:
@@ -654,12 +805,12 @@ def js(expression, target_id=None):
     return result
 
 
-def _js_evaluate(expression, sid):
+def _js_evaluate(expression, sid, world="isolated"):
     try:
-        return _runtime_evaluate(expression, session_id=sid, await_promise=True)
+        return _runtime_evaluate(expression, session_id=sid, await_promise=True, world=world)
     except RuntimeError as e:
         if _is_illegal_return_error(e):
-            return _runtime_evaluate(_wrap_js_function(expression), session_id=sid, await_promise=True)
+            return _runtime_evaluate(_wrap_js_function(expression), session_id=sid, await_promise=True, world=world)
         raise
 
 
@@ -706,6 +857,7 @@ def upload_file(target, path):
         return cdp("DOM.setFileInputFiles", files=paths, **node)
     except RuntimeError as e:
         if "downloads directory" not in str(e): raise
+    import mimetypes
     files = [[os.path.basename(p), base64.b64encode(Path(p).read_bytes()).decode(), mimetypes.guess_type(p)[0] or ""] for p in paths]
     cdp("Runtime.callFunctionOn", objectId=cdp("DOM.resolveNode", **node)["object"]["objectId"], arguments=[{"value": files}],
         _response_timeout=UPLOAD_IPC_RESPONSE_TIMEOUT_SECONDS,
@@ -717,7 +869,7 @@ def http_get(url, headers=None, timeout=20.0):
     """Pure HTTP — no browser. Use for static pages / APIs. Wrap in ThreadPoolExecutor for bulk.
 
     Returns str, or bytes when the body is not UTF-8 text (zip, pdf, image)."""
-    import gzip
+    import gzip, urllib.request
     h = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
     if headers: h.update(headers)
     with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
@@ -738,6 +890,7 @@ def _load_agent_helpers():
     p = AGENT_WORKSPACE / "agent_helpers.py"
     if not p.exists():
         return
+    import importlib.util
     spec = importlib.util.spec_from_file_location("paddock_agent_helpers", p)
     if not spec or not spec.loader:
         return
