@@ -101,6 +101,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
             if path == "/api/state":
                 return self._send(200, state())
+            if path.startswith("/replay/"):
+                from . import replay
+                tab = path.rsplit("/", 1)[1]
+                if not (tab[:1] == "t" and tab[1:].isdigit()):
+                    return self._send(404, {"error": "no such tab"})
+                return self._send(200, replay.html(tab).encode(), "text/html; charset=utf-8")
             if path.startswith("/api/thumb/"):
                 r = daemon({"meta": "thumb", "tab": path.rsplit("/", 1)[1], "scale": 0.5})
                 if r.get("data"):
@@ -283,6 +289,7 @@ function render(s) {
         ${(t.label || t.task || t.context || t.mark) ? `<div class="chips">${[t.label, t.task && "task: " + t.task, t.context && "context: " + t.context, t.mark].filter(Boolean).map(c => `<span class="chip">${esc(c)}</span>`).join("")}</div>` : ""}
         <div class="last ${err ? "err" : ""}">${t.last ? esc(err ? err : describe(t.last)) + " · " + ago(now, t.last.at) : "no actions yet"}</div></div>
       <div class="actions"><button class="ghost" onclick="act('show','${t.tab}')">Show</button>
+        <button class="ghost" onclick="window.open('/replay/${t.tab}?t=' + encodeURIComponent(TOKEN), '_blank', 'noopener')">Replay</button>
         <button class="ghost" onclick="act('takeover','${t.tab}')">Take over</button>
         ${t.paused ? `<button class="ghost" onclick="act('resume','${t.tab}')">Resume</button>` : `<button class="ghost" onclick="act('pause','${t.tab}')">Pause</button>`}
         <span style="flex:1"></span><button class="ghost danger" onclick="if(confirm('Close ${t.tab}?'))act('close','${t.tab}')">Close</button></div></div>`;
