@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import _ipc as ipc
-from . import auth
 from . import paths
 from cdp_use.client import CDPClient
 
@@ -37,9 +36,6 @@ LOG = str(ipc.log_path(NAME))
 PID = str(ipc.pid_path(NAME))
 STATE = ipc.state_path(NAME)  # owner -> tabs, so tabs survive a daemon restart
 BUF = 500
-CAPTCHA_LOST_S = 150  # the solver gives up within 120 s: a solve open longer has no finish coming
-CAPTCHA_FRESH_S = 60  # a finish older than this when solve_captcha() starts belongs to an earlier challenge
-CAPTCHA_OFF = "PD_CAPTCHA_SOLVER=off turned it off; handle the captcha yourself"
 GUARDED = ("Target.attachToTarget", "Target.closeTarget", "Target.activateTarget")  # never on another owner's tab
 _MAC_PROFILES = (
     "Library/Application Support/Google/Chrome",
@@ -117,10 +113,7 @@ def profile_dirs(system=None):
 
 PROFILES = profile_dirs()
 INTERNAL = ("chrome://", "chrome-untrusted://", "devtools://", "chrome-extension://", "about:")
-BU_API = "https://api.browser-use.com/api/v3"
-REMOTE_ID = os.environ.get("PD_BROWSER_ID")
-_REMOTE_STOPPED = False
-BROWSER_KIND = "cloud" if REMOTE_ID else ("cdp" if (os.environ.get("PD_CDP_WS") or os.environ.get("PD_CDP_URL")) else "local")
+BROWSER_KIND = "cdp" if (os.environ.get("PD_CDP_WS") or os.environ.get("PD_CDP_URL")) else "local"
 # PD_OWNS_BROWSER=1: whoever spawned this daemon launched its PD_CDP_WS/PD_CDP_URL
 # browser for it, so an idle exit closes that browser. Never applies to a
 # user's Chrome found through DevToolsActivePort (BROWSER_KIND "local").
@@ -307,10 +300,6 @@ async def _silent(coro):
         pass
 
 
-def _where(solve):
-    vendor, url = solve.get("vendor"), solve.get("url")
-    return (f" ({vendor})" if vendor else "") + (f" on {url[:200]}" if url else "")
-
 
 def _ws_from_devtools_active_port(http_url: str) -> str | None:
     """When /json/version returns 404 (Chrome 147+ default profile), match DevToolsActivePort by port."""
@@ -414,35 +403,6 @@ def get_ws_url():
     raise RuntimeError(f"DevToolsActivePort not found in {[str(p) for p in PROFILES]} — enable chrome://inspect/#remote-debugging, or set PD_CDP_WS for a remote browser")
 
 
-def stop_remote(strict=False):
-    global _REMOTE_STOPPED
-    if not REMOTE_ID:
-        return True
-    if _REMOTE_STOPPED:
-        return True
-    last_error = None
-    for attempt in range(3):
-        try:
-            key = auth.get_browser_use_api_key()
-            req = urllib.request.Request(
-                f"{BU_API}/browsers/{REMOTE_ID}",
-                data=json.dumps({"action": "stop"}).encode(),
-                method="PATCH",
-                headers={"X-Browser-Use-API-Key": key, "Content-Type": "application/json"},
-            )
-            urllib.request.urlopen(req, timeout=15).read()
-            _REMOTE_STOPPED = True
-            log(f"stopped remote browser {REMOTE_ID}")
-            return True
-        except Exception as e:
-            last_error = e
-            log(f"stop_remote attempt {attempt + 1}/3 failed ({REMOTE_ID}): {e}")
-            if attempt < 2:
-                time.sleep(0.5 * (attempt + 1))
-    if strict:
-        raise RuntimeError(f"failed to stop remote browser {REMOTE_ID}: {last_error}")
-    return False
-
 
 def is_real_page(t):
     return t["type"] == "page" and not t.get("url", "").startswith(INTERNAL)
@@ -514,14 +474,6 @@ class Daemon:
         self.stop = None         # asyncio.Event, set inside start()
         self.last = time.time()  # last request other than ping
         self.keep = os.environ.get("PD_REQUIRE_EXISTING_DAEMON") == "1"  # provisioned: never idle-exit
-        # Browser Use Cloud's captcha solver, from its BrowserUse.captchaSolver* events (never replayed).
-        self.captcha_active = {}  # targetId -> (monotonic start, {vendor?, url?}): solves with no finished event yet
-        self.captcha_finished = {}  # targetId -> (monotonic end, {success, vendor?, url?, lost?}): not yet seen
-        self.captcha_taken = (0.0, None, None)  # (time.time(), targetId, finish) last returned, for later callers
-        self.captcha_unreported = deque(maxlen=20)  # finish lines for run.py's note after each script
-        self.captcha_waiters = {}  # solve_captcha() caller -> monotonic lease end: keeps a switched-on solver on
-        self.captcha_switched_on = False  # solve_captcha() turned the solver on and owns turning it off
-        self._captcha_off = None  # pending switch-off task: the next switch-on goes out after it
         self._inflight = 0
         self._last_start = self._last_request = time.monotonic()
         self.idle_timeout = 0.0  # PD_IDLE_TIMEOUT, set by main(); when on, it replaces sweep()'s IDLE_EXIT
@@ -663,11 +615,9 @@ class Daemon:
         """The owner's current tab. A fresh owner gets its own background tab, never the person's."""
         async with o.lock:
             if o.current is None:
-                spare = [t for t, i in self.info.items() if REMOTE_ID and t not in self.tab_owner
-                         and i.get("type") == "page" and is_blank(i.get("url", ""))]
-                tid = spare[0] if spare else (await self.cdp.send_raw(
+                tid = (await self.cdp.send_raw(
                     "Target.createTarget", {"url": "about:blank", "background": True}))["targetId"]
-                self._own(key, tid, created=not spare)
+                self._own(key, tid, created=True)
             return o.current
 
     async def _session(self, key, o, tid):
@@ -815,9 +765,6 @@ class Daemon:
             log(f"event {method}: {e!r}")
 
     def _route_event(self, method, params, session_id=None):
-        if method.startswith("BrowserUse.captchaSolver"):
-            self._record_captcha(method, params or {})
-            return self._share_captcha_event(method, params or {})
         key = self.session_owner.get(session_id)
         if method == "Target.attachedToTarget" and key:
             self.session_owner[params["sessionId"]] = key  # auto-attached iframes and workers
@@ -864,100 +811,6 @@ class Daemon:
             if o and o.tabs.get(tid) == p.get("sessionId"):
                 o.tabs[tid] = None  # reattached on next use
 
-    def _share_captcha_event(self, method, params):
-        """The solver's events in drain_events() too, as before owners: callers that read them
-        (browser-use's REPL keeps the solver state from them) would otherwise never see a solve.
-        A solve on an owned tab goes to that tab's owner only; a solve on a tab nobody holds,
-        and a solver state change (no tab), to every owner."""
-        event = {"method": method, "params": params, "session_id": None}
-        key = self.tab_owner.get(self._root(str(params.get("targetId", ""))))
-        for o in ([self.owners[key]] if key in self.owners else self.owners.values()):
-            o.events.append(event)
-
-    def _record_captcha(self, method, params):
-        key = str(params.get("targetId", ""))
-        where = {k: params[k] for k in ("vendor", "url") if isinstance(params.get(k), str) and params[k]}
-        if method == "BrowserUse.captchaSolverStarted":
-            self.captcha_finished.pop(key, None)
-            self.captcha_active[key] = (time.monotonic(), where)
-        elif method == "BrowserUse.captchaSolverFinished":
-            self.captcha_active.pop(key, None)
-            self._captcha_finish(key, {"success": params.get("success") is True, **where})
-        elif method == "BrowserUse.captchaSolverStateChanged" and params.get("enabled") is False:
-            self.captcha_switched_on = False  # someone switched it off: nothing left to restore
-
-    def _captcha_finish(self, key, finish):
-        self.captcha_finished[key] = (time.monotonic(), finish)
-        outcome = ("solved" if finish["success"] else f"no result after {CAPTCHA_LOST_S} s" if finish.get("lost")
-                   else "not solved, take over")
-        self.captcha_unreported.append(f"[Captcha solver finished: {outcome}{_where(finish)}.]")
-        self._captcha_release()
-
-    @staticmethod
-    def _captcha_mine(key, tid):
-        return key in ("", tid)  # the owner's current tab's solves (and any without a targetId)
-
-    def _captcha_release(self):
-        """Switch the solver back off once no solve runs and no caller waits, if solve_captcha() switched it on."""
-        now = time.monotonic()
-        self.captcha_waiters = {k: end for k, end in self.captcha_waiters.items() if end > now}
-        if self.captcha_switched_on and not self.captcha_active and not self.captcha_waiters:
-            self.captcha_switched_on = False
-            self._captcha_off = asyncio.get_running_loop().create_task(
-                _silent(self._captcha_send("setCaptchaSolverEnabled", enabled=False)))
-
-    async def _captcha_send(self, method, **params):
-        return await asyncio.wait_for(self.cdp.send_raw(f"BrowserUse.{method}", params), timeout=2)
-
-    async def captcha(self, op, since=0.0, caller=None, lease=0.0, tid=None):
-        """solve_captcha()'s view of the solver on the owner's current tab `tid`. op: enable | poll | release | note."""
-        now = time.monotonic()
-        mine = lambda key: self._captcha_mine(key, tid)
-        for key, (started, where) in list(self.captcha_active.items()):
-            if now - started > CAPTCHA_LOST_S:
-                del self.captcha_active[key]
-                self._captcha_finish(key, {"success": False, "lost": True, **where})
-        if op == "enable":
-            if os.environ.get("PD_CAPTCHA_SOLVER") == "off":  # Browser(captcha_solver=False): never switch it back on
-                return {"error": CAPTCHA_OFF}
-            for key, (ended, _) in list(self.captcha_finished.items()):
-                if now - ended > CAPTCHA_FRESH_S:  # an old auto-solve is no answer for a new challenge
-                    del self.captcha_finished[key]
-            self.captcha_waiters[caller] = now + lease
-            asyncio.get_running_loop().call_later(lease + 0.1, self._captcha_release)  # in case the caller died
-            if not self.captcha_active and not any(map(mine, self.captcha_finished)):
-                if self._captcha_off:
-                    await asyncio.wait({self._captcha_off}, timeout=2)
-                try:
-                    if (await self._captcha_send("getCaptchaSolverEnabled")).get("enabled") is not True:
-                        self.captcha_switched_on = True  # owned before the command goes out
-                        await self._captcha_send("setCaptchaSolverEnabled", enabled=True)
-                except Exception as e:
-                    self.captcha_waiters.pop(caller, None)
-                    self._captcha_release()  # an enable that never answered may still land
-                    return {"error": str(e) or type(e).__name__}
-            return {"ok": True}
-        if op == "release":
-            self.captcha_waiters.pop(caller, None)
-            self._captcha_release()
-            return {"ok": True}
-        if op == "note":  # printed after each script: a later solve_captcha() does not return what it showed
-            lines = list(self.captcha_unreported)
-            self.captcha_unreported.clear()
-            if not self.captcha_waiters:
-                self.captcha_finished.clear()
-            lines += [f"[Captcha solver running{_where(where)} for {now - started:.0f} s. Wait with solve_captcha(); "
-                      "do not reload, navigate or switch tabs.]" for started, where in self.captcha_active.values()]
-            return {"note": "\n".join(lines)}
-        key = next((k for k in self.captcha_finished if mine(k)), None)
-        if key is not None and not any(map(mine, self.captcha_active)):
-            self.captcha_taken = (time.time(), tid, self.captcha_finished.pop(key)[1])
-            return {"finished": self.captcha_taken[2]}
-        taken_at, taken_target, finish = self.captcha_taken
-        if finish and taken_target == tid and taken_at >= since:  # a concurrent caller took this answer
-            return {"finished": finish}
-        solving = [where for key, (_, where) in self.captcha_active.items() if mine(key)]
-        return {"solving": solving[-1] if solving else None}
 
     async def _start_cdp_retrying_early_denials(self, url):
         """Open the CDP WebSocket; on local Chrome, retry a 403 that arrives at once.
@@ -998,8 +851,7 @@ class Daemon:
             if os.environ.get("PD_CDP_WS"):
                 raise RuntimeError(
                     f"CDP WS handshake failed: {e} -- remote browser WebSocket connection failed. "
-                    "This can happen when network policy blocks the connection, the WS URL is wrong or expired, or the remote endpoint is down. "
-                    "If you use Browser Use cloud, verify auth and get a fresh URL via start_remote_daemon()."
+                    "This can happen when network policy blocks the connection, the WS URL is wrong or expired, or the remote endpoint is down."
                 )
             if BROWSER_KIND == "local" and ("timed out" in str(e).lower() or "403" in str(e)) and remote_debugging_user_enabled():
                 raise RuntimeError(
@@ -1008,7 +860,7 @@ class Daemon:
                 )
             raise RuntimeError(f"CDP WS handshake failed: {e} -- click Allow in Chrome if prompted, then retry")
         if BROWSER_KIND != "local":
-            ipc.write_remote_marker(NAME, BROWSER_KIND, REMOTE_ID)
+            ipc.write_remote_marker(NAME, BROWSER_KIND)
         orig = self.cdp._event_registry.handle_event
         async def tap(method, params, session_id=None):
             self._record_event(method, params, session_id)
@@ -1077,10 +929,6 @@ class Daemon:
                     "protocol": ipc.PROTOCOL, "active": active, "cdp": cdp}
         self.last = time.time()
         if meta == "shutdown":
-            try:
-                stop_remote(strict=True)  # a failed Cloud stop keeps the daemon so a retry can stop billing
-            except Exception as e:
-                return {"error": str(e)}
             ipc.clear_remote_marker(NAME)  # explicit stop: the name is free again
             self.stop.set()
             return {"ok": True}
@@ -1098,8 +946,6 @@ class Daemon:
             return {"events": out}
         if meta == "pending_dialog":
             return {"dialog": o.dialog}
-        if meta == "captcha":
-            return await self.captcha(req.get("op"), req.get("since", 0.0), req.get("caller"), req.get("lease", 0.0), tid=o.current)
         if meta == "tabs":
             pages = [t for t in (await self.cdp.send_raw("Target.getTargets"))["targetInfos"] if t["type"] == "page"]
             return {"tabs": [{**self._visible(key, t), "owner": "you" if self.tab_owner.get(t["targetId"]) == key else "taken" if self._holder(t["targetId"]) else None,
@@ -1238,8 +1084,6 @@ class Daemon:
             return {"error": gone}
         tid = await self._current(key, o)
         sid = await self._session(key, o, tid)
-        if method in ("Page.navigate", "Page.reload"):
-            self.captcha_finished.pop(tid, None)  # the agent left that page: its solve is no answer
         try:
             return {"result": await self.cdp.send_raw(method, params, session_id=sid)}
         except Exception as e:
@@ -1285,7 +1129,7 @@ async def serve(d):
         tasks.add(asyncio.create_task(_watch_owner(d, owner)))
     _stop_on_signals(d)
     await asyncio.sleep(0.05)  # let serve() bind so sock_addr() resolves to the live endpoint
-    log(f"listening on {ipc.sock_addr(NAME)} (name={NAME}, remote={REMOTE_ID or 'local'}, owner={owner or 'none'})")
+    log(f"listening on {ipc.sock_addr(NAME)} (name={NAME}, kind={BROWSER_KIND}, owner={owner or 'none'})")
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for t in done:
@@ -1417,6 +1261,5 @@ if __name__ == "__main__":
         log(f"fatal: {e}")
         sys.exit(1)
     finally:
-        stop_remote()
         try: os.unlink(PID)
         except FileNotFoundError: pass

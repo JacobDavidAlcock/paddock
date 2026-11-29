@@ -23,6 +23,6 @@ paddock recordings --latest
 
 Use it only if timestamps and pages match; otherwise say the work was not
 captured. Never reenact a completed task. For a video, follow
-[make-video.md](https://github.com/browser-use/browser-harness/blob/main/interaction-skills/make-video.md).
+[make-video.md](make-video.md).
 If sub-agents are available, they may handle post-production from the exact
 recording path while the main agent returns the task result.

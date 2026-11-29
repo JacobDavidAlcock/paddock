@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "paddock"
-version = "0.1.15"
-description = "The simplest, thinnest, and most powerful harness to control your real browser with your agent."
+version = "0.1.0"
+description = "Private, multi-agent browser control for coding agents: drive your real Chrome over CDP with no telemetry and no page footprint."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -23,7 +23,6 @@ classifiers = [
 ]
 dependencies = [
     "cdp-use==1.4.5",
-    "fetch-use==0.4.0",
     "pillow==13.0.0",
     "websockets==15.0.1",
 ]
@@ -35,10 +34,6 @@ mcp = ["mcp==2.1.1"]
 paddock = "paddock.run:main"
 paddock-mcp = "paddock.mcp_cli:main"
 
-[project.urls]
-Homepage = "https://github.com/browser-use/browser-harness"
-Repository = "https://github.com/browser-use/browser-harness"
-Issues = "https://github.com/browser-use/browser-harness/issues"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

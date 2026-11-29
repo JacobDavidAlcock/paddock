@@ -61,7 +61,7 @@ SLOW_CDP_METHODS = {"Page.navigate", "Page.reload", "Runtime.evaluate", "Runtime
 # Cloud screenshots routinely take longer than ordinary CDP round trips. Keep
 # their IPC socket alive within the caller's existing 90-second process budget.
 SCREENSHOT_IPC_RESPONSE_TIMEOUT_SECONDS = max(60.0, SLOW_IPC_RESPONSE_TIMEOUT_SECONDS)
-# Megabytes of file bytes travel to a cloud browser inside one request.
+# Megabytes of file bytes travel to the browser inside one request.
 UPLOAD_IPC_RESPONSE_TIMEOUT_SECONDS = 120.0
 
 
@@ -534,59 +534,6 @@ def iframe_target(url_substr):
     return _send({"meta": "iframe_target", "url": url_substr})["target_id"]
 
 
-# --- captcha ---
-def solve_captcha(start_timeout=20.0, timeout=75.0):
-    """Wait for Browser Use Cloud's captcha solver on the current tab: a solve running, one that finished since the
-    last call or script output (at most 60 s ago), or one it starts within start_timeout s. Returns {'solved',
-    'detail', 'seconds'} (+ 'vendor', 'url'). detail: 'solved', 'the solver failed', 'still solving' (+ 'next': call
-    again), 'no captcha solve started within N s', 'no result from the solver after 150 s' or 'solver unavailable:
-    ...' (not a cloud browser; never raises for that). Turns the solver on if it was off, and off again once no solve
-    runs and no caller waits."""
-    began, since, caller = time.monotonic(), time.time(), os.urandom(8).hex()
-    def out(solved, detail, **extra):
-        return {"solved": solved, "detail": detail, "seconds": round(time.monotonic() - began, 1), **extra}
-    if os.environ.get("PD_CAPTCHA_SOLVER") == "off":  # the daemon refuses too, for callers without this env
-        return out(False, "solver unavailable: PD_CAPTCHA_SOLVER=off turned it off; handle the captcha yourself")
-    try:  # up to three 2 s CDP calls
-        _send({"meta": "captcha", "op": "enable", "caller": caller, "lease": timeout + 5}, response_timeout=10)
-    except Exception as e:
-        why = str(e) or type(e).__name__
-        if "wasn't found" in why or "-32601" in why:  # Chrome: no BrowserUse domain
-            why = "this browser has no captcha solver (Browser Use Cloud browsers do)"
-        elif why == "'method'":  # a daemon started before solve_captcha() existed
-            why = f"the daemon predates solve_captcha(); run {_cli_name()} --reload"
-        return out(False, f"solver unavailable: {why[:300]}")
-    try:
-        while True:
-            state = _send({"meta": "captcha", "op": "poll", "since": since})
-            f = state.get("finished")
-            if f:
-                detail = "solved" if f["success"] else "no result from the solver after 150 s" if f.get("lost") \
-                    else "the solver failed"
-                return out(f["success"], detail, **{k: f[k] for k in ("vendor", "url") if k in f})
-            solving = state.get("solving")
-            limit = timeout if solving is not None else min(start_timeout, timeout)
-            if time.monotonic() - began >= limit:
-                if solving is not None:
-                    return out(False, "still solving", **solving, next="call solve_captcha() again")
-                return out(False, f"no captcha solve started within {limit:g} s")
-            time.sleep(0.25)
-    finally:
-        try:
-            _send({"meta": "captcha", "op": "release", "caller": caller})
-        except Exception:
-            pass
-
-
-def captcha_note():
-    """Captcha solver lines not shown yet: one per solve still running and one per solve finished since the last note
-    ('[Captcha solver ...]'). Append it to whatever you show the agent after a step. '' when there is nothing, no
-    daemon, or no solver (a local browser)."""
-    try:
-        return _send({"meta": "captcha", "op": "note"}, response_timeout=2).get("note") or ""
-    except Exception:  # no daemon, or one without the captcha op
-        return ""
-
 
 # --- utility ---
 def wait(seconds=1.0):
@@ -765,47 +712,11 @@ def upload_file(target, path):
         functionDeclaration="function(fs){const d=new DataTransfer();for(const[n,b,t]of fs)d.items.add(new File([Uint8Array.from(atob(b),c=>c.charCodeAt(0))],n,{type:t}));"
                             "this.files=d.files;for(const t of['input','change'])this.dispatchEvent(new Event(t,{bubbles:true}))}")
 
-_CREDENTIAL_HEADERS = {"authorization", "cookie", "proxy-authorization"}
-
-
-def _proxy_can_reach(url, headers):
-    """Whether http_get may send url via the fetch-use proxy: a public host and no
-    credentials. localhost, private IPs and intranet names (no dot, .local,
-    .internal, .localhost) are unreachable from the proxy, and an Authorization
-    or Cookie header should not leave this machine."""
-    if any(str(k).lower() in _CREDENTIAL_HEADERS for k in (headers or {})):
-        return False
-    host = (urlparse(url).hostname or "").rstrip(".").lower()
-    if not host or "." not in host or host.endswith((".local", ".localhost", ".internal")):
-        return False
-    import ipaddress
-    try:
-        return ipaddress.ip_address(host).is_global
-    except ValueError:
-        return True
-
 
 def http_get(url, headers=None, timeout=20.0):
     """Pure HTTP — no browser. Use for static pages / APIs. Wrap in ThreadPoolExecutor for bulk.
 
-    Returns str, or bytes when the body is not UTF-8 text (zip, pdf, image).
-    When BROWSER_USE_API_KEY is set, public URLs go through the fetch-use proxy
-    (handles bot detection, residential proxies, retries); localhost, private and
-    intranet hosts, and requests with Authorization/Cookie headers, stay local."""
-    if os.environ.get("BROWSER_USE_API_KEY") and _proxy_can_reach(url, headers):
-        try:
-            from fetch_use import fetch_sync
-            r = fetch_sync(url, headers=headers, timeout_ms=int(timeout * 1000))
-            if not getattr(r, "is_binary", False):
-                return r.text
-            data = r.content  # fetch-use's is_binary can flag UTF-8 text too: same str/bytes rule as below
-        except ImportError:
-            pass
-        else:
-            try:
-                return data.decode()
-            except UnicodeDecodeError:
-                return data
+    Returns str, or bytes when the body is not UTF-8 text (zip, pdf, image)."""
     import gzip
     h = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
     if headers: h.update(headers)
@@ -821,8 +732,6 @@ def http_get(url, headers=None, timeout=20.0):
 # Imported at the bottom so recorder's own `from . import helpers` sees a
 # fully-defined module. Exposes the recording helpers via `from .helpers import *`.
 from .recorder import start_recording, stop_recording, recording_dir
-# report_run(success, ...) at the end of a task; report_issue(message) for a harness bug (report.py).
-from .report import report_issue, report_run
 
 
 def _load_agent_helpers():

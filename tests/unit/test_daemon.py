@@ -45,42 +45,8 @@ def test_safe_connection_label_removes_credentials_paths_and_queries(url, label)
     assert daemon._safe_connection_label(url) == label
 
 
-def test_remote_stop_retries_and_succeeds(monkeypatch):
-    attempts = []
-    monkeypatch.setattr(daemon, "REMOTE_ID", "browser-1")
-    monkeypatch.setattr(daemon, "_REMOTE_STOPPED", False)
-    monkeypatch.setattr(daemon.auth, "get_browser_use_api_key", lambda: "key")
-    monkeypatch.setattr(daemon.time, "sleep", lambda _seconds: None)
 
-    def urlopen(_request, timeout):
-        attempts.append(timeout)
-        if len(attempts) < 3:
-            raise OSError("temporary")
-        return type("Response", (), {"read": lambda self: b""})()
-
-    monkeypatch.setattr(daemon.urllib.request, "urlopen", urlopen)
-
-    assert daemon.stop_remote(strict=True) is True
-    assert attempts == [15, 15, 15]
-    assert daemon._REMOTE_STOPPED is True
-
-
-def test_shutdown_keeps_daemon_alive_when_cloud_stop_fails(monkeypatch):
-    d = daemon.Daemon()
-    d.stop = asyncio.Event()
-    monkeypatch.setattr(
-        daemon,
-        "stop_remote",
-        lambda strict=False: (_ for _ in ()).throw(RuntimeError("billing stop failed")),
-    )
-
-    response = asyncio.run(d.handle({"meta": "shutdown"}))
-
-    assert response == {"error": "billing stop failed"}
-    assert d.stop.is_set() is False
-
-
-@pytest.mark.parametrize(("kind", "marked"), [("cloud", True), ("cdp", True), ("local", False)])
+@pytest.mark.parametrize(("kind", "marked"), [("cdp", True), ("local", False)])
 def test_connecting_to_a_remote_browser_binds_the_name(monkeypatch, kind, marked):
     import types
 
@@ -101,19 +67,17 @@ def test_connecting_to_a_remote_browser_binds_the_name(monkeypatch, kind, marked
     monkeypatch.setattr(daemon, "CDPClient", FakeClient)
     monkeypatch.setattr(daemon, "_PatientCDPClient", FakeClient)
     monkeypatch.setattr(daemon, "BROWSER_KIND", kind)
-    monkeypatch.setattr(daemon, "REMOTE_ID", "b-1" if kind == "cloud" else None)
     monkeypatch.setattr(daemon.ipc, "write_remote_marker", lambda *a: written.append(a))
 
     asyncio.run(daemon.Daemon().start())
 
-    assert written == ([(daemon.NAME, kind, "b-1" if kind == "cloud" else None)] if marked else [])
+    assert written == ([(daemon.NAME, kind)] if marked else [])
 
 
 def test_explicit_shutdown_frees_the_remote_name(monkeypatch):
     cleared = []
     d = daemon.Daemon()
     d.stop = asyncio.Event()
-    monkeypatch.setattr(daemon, "stop_remote", lambda strict=False: True)
     monkeypatch.setattr(daemon.ipc, "clear_remote_marker", cleared.append)
 
     assert asyncio.run(d.handle({"meta": "shutdown"})) == {"ok": True}
@@ -326,16 +290,6 @@ def test_concurrent_first_commands_of_one_owner_open_one_tab():
     assert len(d.cdp.sent("Target.createTarget")) == 1
     assert len(d.cdp.sent("Target.attachToTarget")) == 1
 
-
-def test_cloud_owner_adopts_the_spare_blank_tab(monkeypatch):
-    """A cloud browser is exclusive and its live view shows the first tab."""
-    monkeypatch.setattr(daemon, "REMOTE_ID", "cloud-browser")
-    d = _daemon(("cloud-blank", "about:blank"))
-
-    _run(d, cmd("a"))
-
-    assert d.cdp.sent("Target.createTarget") == []
-    assert d.tab_owner == {"cloud-blank": "a"}
 
 
 def test_switch_tab_takes_a_free_tab_in_the_background():
@@ -1475,7 +1429,6 @@ def test_a_damaged_state_file_never_keeps_the_daemon_from_starting(monkeypatch, 
 
 
 def test_shutdown_closes_no_tabs(monkeypatch):
-    monkeypatch.setattr(daemon, "stop_remote", lambda strict=False: True)
     d = _daemon()
     d.stop = asyncio.Event()
     _run(d, cmd("a"))

@@ -140,30 +140,6 @@ def test_explicit_unknown_browser_path_remains_unowned(monkeypatch, tmp_path):
     assert admin._launch_browser() == (process, None)
 
 
-@pytest.mark.parametrize("value", ["0", "false", "NO", " off "])
-def test_update_banner_can_be_disabled_without_network_or_cache_access(monkeypatch, value):
-    monkeypatch.setenv("PD_UPDATE_CHECK", value)
-    monkeypatch.setattr(admin, "_cache_read", lambda: pytest.fail("cache should not be read"))
-    monkeypatch.setattr(admin, "check_for_update", lambda: pytest.fail("network should not run"))
-
-    admin.print_update_banner()
-
-
-def test_update_banner_remains_enabled_by_default(monkeypatch):
-    monkeypatch.delenv("PD_UPDATE_CHECK", raising=False)
-    monkeypatch.setattr(admin, "_cache_read", lambda: {"banner_shown_on": "1970-01-01"})
-    called = []
-
-    def fake_check_for_update():
-        called.append(True)
-        return "0.1.0", "0.1.0", False
-
-    monkeypatch.setattr(admin, "check_for_update", fake_check_for_update)
-
-    admin.print_update_banner()
-
-    assert called == [True]
-
 
 def test_health_probes_carry_the_callers_owner(monkeypatch):
     """An ownerless probe landed on owner "default" and kept it active forever."""
@@ -278,85 +254,6 @@ def test_endpoint_label_never_carries_credentials_or_paths():
     assert admin.ipc.endpoint_label({"PD_CDP_URL": "http://localhost:9222"}) == admin.ipc.endpoint_label({"PD_CDP_WS": "ws://127.0.0.1:9222/devtools/browser/x"})
 
 
-@pytest.mark.parametrize("kind", ["cloud", None])
-@pytest.mark.parametrize("failure", ["timeout", "error"])
-def test_cloud_health_failure_preserves_browser_and_recovers_on_retry(monkeypatch, kind, failure):
-    sockets = []
-    healthy = False
-
-    def connect(_name, timeout):
-        sock = FakeSocket()
-        sockets.append(sock)
-        return sock, None
-
-    def request(_sock, _token, _request):
-        if healthy:
-            return {"result": {"targetInfos": []}}
-        if failure == "timeout":
-            raise TimeoutError("CDP temporarily stalled")
-        return {"error": "CDP temporarily stalled"}
-
-    monkeypatch.setattr(admin, "daemon_alive", lambda _name: True)
-    monkeypatch.setattr(admin, "daemon_browser_kind", lambda _name: kind)
-    monkeypatch.setattr(admin.ipc, "connect", connect)
-    monkeypatch.setattr(admin.ipc, "request", request)
-    monkeypatch.setattr(admin.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(admin, "stop_remote_daemon", lambda *_args: pytest.fail("health check destroyed the browser"))
-    monkeypatch.setattr(admin, "restart_daemon", lambda *_args: pytest.fail("health check replaced the daemon"))
-    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: pytest.fail("health check started a replacement"))
-
-    with pytest.raises(RuntimeError, match="unhealthy.*preserved"):
-        admin.ensure_daemon(name="scoped")
-    assert len(sockets) == 2
-    assert all(sock.closed for sock in sockets)
-    healthy = True
-    admin.ensure_daemon(name="scoped")
-    assert len(sockets) == 4  # health probe + protocol ping
-    assert all(sock.closed for sock in sockets)
-
-
-def test_strict_remote_stop_propagates_daemon_error(monkeypatch):
-    sock = FakeSocket(response=b'{"error":"billing stop failed"}\n')
-    monkeypatch.setattr(admin.ipc, "identify", lambda _name, timeout: 123)
-    monkeypatch.setattr(admin, "_process_start_time", lambda _pid: 1)
-    monkeypatch.setattr(admin.ipc, "connect", lambda _name, timeout: (sock, None))
-
-    with pytest.raises(RuntimeError, match="billing stop failed"):
-        admin.stop_remote_daemon("scoped")
-
-    assert sock.closed is True
-
-
-def test_remote_start_retries_cleanup_and_preserves_both_failures(monkeypatch):
-    attempts = []
-    monkeypatch.setattr(admin, "daemon_alive", lambda _name: False)
-    monkeypatch.setattr(
-        admin,
-        "_browser_use",
-        lambda path, method, body=None: (
-            {"id": "browser-1", "cdpUrl": "https://cdp.example.test"}
-            if method == "POST"
-            else attempts.append((path, method, body))
-            or (_ for _ in ()).throw(OSError("billing stop failed"))
-        ),
-    )
-    monkeypatch.setattr(admin, "_cdp_ws_from_url", lambda _url: "wss://cdp.example.test/ws")
-    monkeypatch.setattr(
-        admin,
-        "ensure_daemon",
-        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("daemon start failed")),
-    )
-    monkeypatch.setattr(admin.time, "sleep", lambda _seconds: None)
-
-    with pytest.raises(BaseExceptionGroup) as exc_info:
-        admin.start_remote_daemon("scoped")
-
-    assert [str(error) for error in exc_info.value.exceptions] == [
-        "daemon start failed",
-        "failed to stop remote browser browser-1: billing stop failed",
-    ]
-    assert len(attempts) == 3
-
 
 def test_local_chrome_mode_is_false_when_process_env_provides_remote_cdp(monkeypatch):
     monkeypatch.setenv("PD_CDP_WS", "ws://example.test/devtools/browser/1")
@@ -421,27 +318,6 @@ def _remote_name(tmp_path, monkeypatch):
     return spawned
 
 
-def test_stale_cloud_daemon_fails_closed_instead_of_spawning_local_chrome(tmp_path, monkeypatch):
-    """A cloud timeout left the daemon alive but stale. ensure_daemon used to stop it
-    and then start a local-Chrome daemon under the same name. Now the browser is
-    preserved while the daemon lives, and the name stays bound once it is gone."""
-    spawned = _remote_name(tmp_path, monkeypatch)
-    admin.ipc.write_remote_marker("work", "cloud", "b-1")
-    monkeypatch.setattr(admin, "daemon_alive", lambda name=None: True)
-    monkeypatch.setattr(admin.ipc, "connect", lambda *a, **k: (_ for _ in ()).throw(OSError("stale")))
-    monkeypatch.setattr(admin.time, "sleep", lambda s: None)
-    monkeypatch.setattr(admin, "daemon_browser_kind", lambda name=None: "cloud")
-    monkeypatch.setattr(admin, "stop_remote_daemon", lambda name: pytest.fail("health check destroyed the browser"))
-
-    with pytest.raises(RuntimeError, match="unhealthy.*preserved"):
-        admin.ensure_daemon(name="work")
-    monkeypatch.setattr(admin, "daemon_alive", lambda name=None: False)
-    for _ in range(2):  # the retry must fail closed too
-        with pytest.raises(RuntimeError, match=r"remote-browser-ended.*cloud b-1.*start_remote_daemon\('work'\)"):
-            admin.ensure_daemon(name="work")
-
-    assert spawned == []
-
 
 def test_stale_cdp_daemon_fails_closed_in_local_mode(tmp_path, monkeypatch):
     spawned = _remote_name(tmp_path, monkeypatch)
@@ -487,51 +363,6 @@ def test_restart_daemon_frees_a_remote_name(tmp_path, monkeypatch):
     assert admin.ipc.read_remote_marker("work") is None
 
 
-def test_stop_remote_daemon_stops_the_browser_of_a_killed_daemon(tmp_path, monkeypatch):
-    """A SIGKILLed daemon left its cloud browser billing; its id was only in the log."""
-    monkeypatch.setattr(admin.ipc, "_RUNTIME", tmp_path)
-    monkeypatch.setattr(admin.ipc, "identify", lambda name, timeout=1.0: None)
-    monkeypatch.setattr(admin.ipc, "ping", lambda name, timeout=1.0: False)
-    admin.ipc.write_remote_marker("work", "cloud", "b-1")
-    stopped = []
-    monkeypatch.setattr(admin, "_stop_cloud_browser", lambda browser_id, strict=False: stopped.append((browser_id, strict)))
-
-    admin.stop_remote_daemon("work")
-
-    assert stopped == [("b-1", True)]
-    assert admin.ipc.read_remote_marker("work") is None
-
-
-def test_start_remote_daemon_stops_the_browser_a_killed_daemon_left_under_that_name(tmp_path, monkeypatch):
-    """The new browser's marker overwrote the killed daemon's one; its browser billed until the cloud timeout."""
-    monkeypatch.setattr(admin.ipc, "_RUNTIME", tmp_path)
-    monkeypatch.setattr(admin, "daemon_alive", lambda name=None: False)
-    admin.ipc.write_remote_marker("work", "cloud", "b-old")
-    calls = []
-
-    def stop(browser_id, strict=False):
-        calls.append(("stop", browser_id, strict))
-        if len(calls) == 1:
-            raise RuntimeError("cloud API down")
-
-    def fake_browser_use(path, method, body=None):
-        calls.append((path, method))
-        return {"id": "b-new", "cdpUrl": "http://127.0.0.1:9333"}
-
-    monkeypatch.setattr(admin, "_stop_cloud_browser", stop)
-    monkeypatch.setattr(admin, "_browser_use", fake_browser_use)
-    monkeypatch.setattr(admin, "_cdp_ws_from_url", lambda url: "ws://example.test/devtools/browser/1")
-    monkeypatch.setattr(admin, "ensure_daemon", lambda **kwargs: None)
-    monkeypatch.setattr(admin, "_show_live_url", lambda url: None)
-
-    with pytest.raises(RuntimeError, match="cloud API down"):
-        admin.start_remote_daemon("work")
-    assert calls == [("stop", "b-old", True)]
-    assert admin.ipc.read_remote_marker("work") == {"kind": "cloud", "browser_id": "b-old"}
-
-    admin.start_remote_daemon("work")
-    assert calls[1:] == [("stop", "b-old", True), ("/browsers", "POST")]
-    assert admin.ipc.read_remote_marker("work") is None
 
 def test_active_browser_connections_counts_only_healthy_daemons(monkeypatch):
     monkeypatch.setattr(admin, "_daemon_endpoint_names", lambda: ["default", "stale", "remote"])
@@ -661,7 +492,6 @@ def test_run_doctor_prints_snap_detect_on_linux_when_probe_is_snap(monkeypatch, 
     monkeypatch.setattr(admin, "_chrome_running", lambda: False)
     monkeypatch.setattr(admin, "daemon_alive", lambda: False)
     monkeypatch.setattr(admin, "browser_connections", lambda: [])
-    monkeypatch.setattr(admin, "_latest_release_tag", lambda: "0.1.0")
     monkeypatch.setattr(admin, "_doctor_probe_chrome_binary_for_snap", lambda: ("chromium", "/snap/chromium/1/usr/bin/chromium"))
     monkeypatch.setattr("platform.system", lambda: "Linux")
     monkeypatch.setattr("shutil.which", lambda _cmd: None)
@@ -682,7 +512,6 @@ def test_run_doctor_skips_snap_detect_on_non_linux(monkeypatch, capsys):
     monkeypatch.setattr(admin, "_chrome_running", lambda: True)
     monkeypatch.setattr(admin, "daemon_alive", lambda: True)
     monkeypatch.setattr(admin, "browser_connections", lambda: [])
-    monkeypatch.setattr(admin, "_latest_release_tag", lambda: "0.1.0")
     monkeypatch.setattr(admin, "_doctor_probe_chrome_binary_for_snap", lambda: ("chromium", "/snap/chromium/1/usr/bin/chromium"))
     monkeypatch.setattr("platform.system", lambda: "Darwin")
     monkeypatch.setattr("shutil.which", lambda _cmd: None)
@@ -693,23 +522,6 @@ def test_run_doctor_skips_snap_detect_on_non_linux(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "[snap-detect]" not in out
 
-
-def test_run_doctor_reports_bad_stored_cloud_auth_without_crashing(monkeypatch, capsys):
-    monkeypatch.setattr(admin, "_version", lambda: "0.1.0")
-    monkeypatch.setattr(admin, "_install_mode", lambda: "git")
-    monkeypatch.setattr(admin, "_chrome_running", lambda: True)
-    monkeypatch.setattr(admin, "daemon_alive", lambda: True)
-    monkeypatch.setattr(admin, "browser_connections", lambda: [])
-    monkeypatch.setattr(admin, "_latest_release_tag", lambda: "0.1.0")
-    monkeypatch.setattr(admin, "_doctor_probe_chrome_binary_for_snap", lambda: (None, None))
-    monkeypatch.setattr("platform.system", lambda: "Darwin")
-    monkeypatch.setattr(admin.auth, "auth_status", lambda: (_ for _ in ()).throw(admin.auth.AuthError("auth file is not valid JSON")))
-
-    assert admin.run_doctor() == 0
-
-    out = capsys.readouterr().out
-    assert "Browser Use cloud auth" in out
-    assert "auth file is not valid JSON" in out
 
 
 def test_run_doctor_fix_snap_prints_steps(capsys):
@@ -736,7 +548,6 @@ def test_run_doctor_prints_active_browser_connections_and_active_pages(monkeypat
             "page": {"title": "Cat - Wikipedia", "url": "https://en.wikipedia.org/wiki/Cat"},
         },
     ])
-    monkeypatch.setattr(admin, "_latest_release_tag", lambda: "0.1.0")
     monkeypatch.setattr("shutil.which", lambda _cmd: None)
     monkeypatch.delenv("BROWSER_USE_API_KEY", raising=False)
 
@@ -760,7 +571,6 @@ def test_doctor_page_output_truncates_long_text(monkeypatch, capsys):
             "page": {"title": "A very long page title", "url": "https://example.test/very/long/path"},
         }
     ])
-    monkeypatch.setattr(admin, "_latest_release_tag", lambda: "0.1.0")
     monkeypatch.setattr("shutil.which", lambda _cmd: None)
     monkeypatch.delenv("BROWSER_USE_API_KEY", raising=False)
 
@@ -770,86 +580,6 @@ def test_doctor_page_output_truncates_long_text(monkeypatch, capsys):
     assert "A very long page ..." in out
     assert "https://example.t..." in out
 
-
-def test_start_remote_daemon_stops_created_browser_when_daemon_start_fails(monkeypatch):
-    calls = []
-    browser = {"id": "browser-123", "cdpUrl": "http://127.0.0.1:9333", "liveUrl": "https://live.example"}
-
-    def fake_browser_use(path, method, body=None):
-        calls.append((path, method, body))
-        if (path, method) == ("/browsers", "POST"):
-            return browser
-        if (path, method) == ("/browsers/browser-123", "PATCH"):
-            return {}
-        raise AssertionError((path, method, body))
-
-    monkeypatch.setattr(admin, "daemon_alive", lambda name: False)
-    monkeypatch.setattr(admin, "_browser_use", fake_browser_use)
-    monkeypatch.setattr(admin, "_cdp_ws_from_url", lambda url: "ws://example.test/devtools/browser/1")
-    monkeypatch.setattr(admin, "ensure_daemon", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom")))
-
-    with pytest.raises(RuntimeError, match="boom"):
-        admin.start_remote_daemon()
-
-    assert calls == [
-        ("/browsers", "POST", {}),
-        ("/browsers/browser-123", "PATCH", {"action": "stop"}),
-    ]
-
-
-@pytest.mark.parametrize("exc_type", [KeyboardInterrupt, SystemExit])
-def test_start_remote_daemon_stops_created_browser_when_daemon_start_is_interrupted(monkeypatch, exc_type):
-    calls = []
-    browser = {"id": "browser-123", "cdpUrl": "http://127.0.0.1:9333", "liveUrl": "https://live.example"}
-
-    def fake_browser_use(path, method, body=None):
-        calls.append((path, method, body))
-        if (path, method) == ("/browsers", "POST"):
-            return browser
-        if (path, method) == ("/browsers/browser-123", "PATCH"):
-            return {}
-        raise AssertionError((path, method, body))
-
-    monkeypatch.setattr(admin, "daemon_alive", lambda name: False)
-    monkeypatch.setattr(admin, "_browser_use", fake_browser_use)
-    monkeypatch.setattr(admin, "_cdp_ws_from_url", lambda url: "ws://example.test/devtools/browser/1")
-    monkeypatch.setattr(admin, "ensure_daemon", lambda **kwargs: (_ for _ in ()).throw(exc_type()))
-
-    with pytest.raises(exc_type):
-        admin.start_remote_daemon()
-
-    assert calls == [
-        ("/browsers", "POST", {}),
-        ("/browsers/browser-123", "PATCH", {"action": "stop"}),
-    ]
-
-
-@pytest.mark.parametrize("exc_type", [KeyboardInterrupt, SystemExit])
-def test_stop_cloud_browser_swallows_baseexception_from_stop_request(monkeypatch, exc_type):
-    monkeypatch.setattr(admin, "_browser_use", lambda *args, **kwargs: (_ for _ in ()).throw(exc_type()))
-
-    admin._stop_cloud_browser("browser-123")
-
-def test_start_remote_daemon_does_not_stop_created_browser_on_success(monkeypatch):
-    calls = []
-    browser = {"id": "browser-123", "cdpUrl": "http://127.0.0.1:9333", "liveUrl": "https://live.example"}
-
-    def fake_browser_use(path, method, body=None):
-        calls.append((path, method, body))
-        if (path, method) == ("/browsers", "POST"):
-            return browser
-        raise AssertionError((path, method, body))
-
-    monkeypatch.setattr(admin, "daemon_alive", lambda name: False)
-    monkeypatch.setattr(admin, "_browser_use", fake_browser_use)
-    monkeypatch.setattr(admin, "_cdp_ws_from_url", lambda url: "ws://example.test/devtools/browser/1")
-    monkeypatch.setattr(admin, "ensure_daemon", lambda **kwargs: None)
-    monkeypatch.setattr(admin, "_show_live_url", lambda url: None)
-
-    assert admin.start_remote_daemon() == browser
-    assert calls == [
-        ("/browsers", "POST", {}),
-    ]
 
 
 # --- restart_daemon: PID-reuse safety ---
@@ -1180,49 +910,6 @@ def test_repo_dir_ignores_dotfiles_repo_above_a_tool_install(tmp_path, monkeypat
     assert admin._repo_dir() is None
 
 
-def test_run_update_leaves_the_running_daemon_alone(tmp_path, monkeypatch):
-    """Restarting the daemon would make Chrome ask to Allow again."""
-    _fake_install(monkeypatch, tmp_path / "site-packages" / "paddock")
-    monkeypatch.setattr(admin, "_version", lambda: "0.1.0")
-    monkeypatch.setattr(admin, "_latest_release_tag", lambda *a, **k: "0.2.0")
-    monkeypatch.setattr(admin, "_cache_read", lambda: {})
-    monkeypatch.setattr(admin, "_cache_write", lambda data: None)
-    monkeypatch.setattr(admin, "daemon_alive", lambda *a, **k: True)
-    monkeypatch.setattr(admin, "restart_daemon", lambda *a, **k: pytest.fail("update restarted the daemon"))
-    monkeypatch.setattr(subprocess, "run", lambda command, *a, **k: subprocess.CompletedProcess(command, 0, "", ""))
-
-    assert admin.run_update(yes=True) == 0
-
-
-def test_run_update_of_installed_wheel_never_pulls_an_enclosing_repo(tmp_path, monkeypatch):
-    """End-to-end symptom: `paddock --update -y` must upgrade the
-    package, not run git against the repository that happens to contain it."""
-    import subprocess
-
-    project = tmp_path / "my-project"
-    (project / ".git").mkdir(parents=True)
-    _fake_install(
-        monkeypatch,
-        project / ".venv" / "lib" / "python3.12" / "site-packages" / "paddock",
-    )
-    monkeypatch.setattr(admin, "_version", lambda: "0.1.0")
-    monkeypatch.setattr(admin, "_latest_release_tag", lambda *a, **k: "0.2.0")
-    monkeypatch.setattr(admin, "_cache_read", lambda: {})
-    monkeypatch.setattr(admin, "_cache_write", lambda data: None)
-    monkeypatch.setattr(admin, "daemon_alive", lambda *a, **k: False)
-    commands = []
-
-    def fake_run(command, *args, **kwargs):
-        commands.append(list(command))
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
-    assert admin.run_update(yes=True) == 0
-    assert not any(command[:1] == ["git"] for command in commands), (
-        f"run_update must not shell out to git for a wheel install; ran {commands}"
-    )
-    assert ["uv", "tool", "upgrade", "paddock"] in commands
 
 def _wheel_update_env(tmp_path, monkeypatch):
     """Set up a wheel install so run_update() takes the pypi branch."""
@@ -1233,63 +920,12 @@ def _wheel_update_env(tmp_path, monkeypatch):
         project / ".venv" / "lib" / "python3.12" / "site-packages" / "paddock",
     )
     monkeypatch.setattr(admin, "_version", lambda: "0.1.0")
-    monkeypatch.setattr(admin, "_latest_release_tag", lambda *a, **k: "0.2.0")
     monkeypatch.setattr(admin, "_cache_read", lambda: {})
     monkeypatch.setattr(admin, "_cache_write", lambda data: None)
     monkeypatch.setattr(admin, "daemon_alive", lambda *a, **k: False)
 
 
-def test_failed_upgrade_tells_a_pip_install_how_to_upgrade(tmp_path, monkeypatch, capsys):
-    """A pip or pipx install is invisible to `uv tool upgrade`, so the bare failure
-    has to name the documented uv install instead of just exiting non-zero."""
-    import subprocess
 
-    _wheel_update_env(tmp_path, monkeypatch)
-
-    def fake_run(command, *args, **kwargs):
-        if list(command)[:3] == ["uv", "tool", "list"]:
-            return subprocess.CompletedProcess(command, 0, "some-other-tool v1.0.0\n", "")
-        return subprocess.CompletedProcess(command, 1, "", "`paddock` is not installed")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
-    assert admin.run_update(yes=True) == 1
-    assert "uv tool install --python 3.12 --upgrade --force paddock" in capsys.readouterr().err
-
-def test_failed_upgrade_stays_quiet_for_a_uv_managed_install(tmp_path, monkeypatch, capsys):
-    """When uv owns the tool the failure is uv's own (offline, auth), so a pip hint
-    would only mislead."""
-    import subprocess
-
-    _wheel_update_env(tmp_path, monkeypatch)
-
-    def fake_run(command, *args, **kwargs):
-        if list(command)[:3] == ["uv", "tool", "list"]:
-            return subprocess.CompletedProcess(command, 0, "paddock v0.1.0\n", "")
-        return subprocess.CompletedProcess(command, 1, "", "network unreachable")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
-    assert admin.run_update(yes=True) == 1
-    assert "pip or pipx" not in capsys.readouterr().err
-
-def test_failed_upgrade_ignores_a_lookalike_uv_tool_name(tmp_path, monkeypatch, capsys):
-    """A tool merely containing our name must not silence the hint for a pip install."""
-    import subprocess
-
-    _wheel_update_env(tmp_path, monkeypatch)
-
-    def fake_run(command, *args, **kwargs):
-        if list(command)[:3] == ["uv", "tool", "list"]:
-            return subprocess.CompletedProcess(
-                command, 0, "my-paddock-wrapper v2.0.0\n- bhw\n", ""
-            )
-        return subprocess.CompletedProcess(command, 1, "", "`paddock` is not installed")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
-    assert admin.run_update(yes=True) == 1
-    assert "uv tool install --python 3.12 --upgrade --force paddock" in capsys.readouterr().err
 # --- Chrome's "Allow remote debugging?" popup: one pending startup per name --
 # Chrome 144+ raises the popup per CDP connection, and the connection that
 # raised it is what keeps it on screen. ensure_daemon used to kill that daemon

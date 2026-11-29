@@ -10,7 +10,6 @@ import urllib.request
 from pathlib import Path
 
 from . import _ipc as ipc
-from . import auth
 from . import paths
 from .naming import cli_name
 
@@ -62,11 +61,9 @@ def _process_start_time(pid):
             return None
         return s.strip() or None
     if sys.platform == "win32":
-        # Windows users running a remote daemon hit the same slow-shutdown
-        # window as POSIX (stop_remote() PATCHes api.browser-use.com after
-        # the IPC socket has been torn down). Without a fingerprint here the
-        # SIGTERM gate can never pass during that window, leaving an orphan
-        # daemon that may continue to hold a billed cloud browser. Use
+        # A daemon tears down its IPC socket before it exits. Without a
+        # fingerprint here the SIGTERM gate can never pass during that window,
+        # leaving an orphan daemon. Use
         # GetProcessTimes via ctypes to read the kernel-reported creation
         # time as a 64-bit FILETIME (100-ns intervals since 1601-01-01).
         try:
@@ -149,10 +146,6 @@ def _load_env_file(p):
 _load_env()
 
 NAME = os.environ.get("PD_NAME", "default")
-BU_API = "https://api.browser-use.com/api/v3"
-PYPI_JSON = "https://pypi.org/pypi/paddock/json"
-VERSION_CACHE = paths.config_dir() / "version-cache.json"
-VERSION_CACHE_TTL = 24 * 3600
 DOCTOR_TEXT_LIMIT = 140
 
 
@@ -880,26 +873,6 @@ def require_existing_daemon(name=None):
     _restart_if_outdated(daemon_name, may_restart=False)
 
 
-def stop_remote_daemon(name="remote"):
-    """Stop a remote daemon and its backing Browser Use cloud browser.
-
-    Triggers the daemon's clean shutdown, which PATCHes
-    /browsers/{id} {"action":"stop"} so billing ends and any profile
-    state in the session is persisted."""
-    # restart_daemon is misnamed — it only stops the daemon (sends
-    # shutdown, SIGTERMs if needed, unlinks socket+pid). It never
-    # restarts anything on its own; a follow-up `paddock`
-    # call would auto-spawn a fresh one via ensure_daemon(). That
-    # "run-it-again-to-restart" workflow is why it was named that way.
-    marker = ipc.read_remote_marker(name)
-    if marker and marker.get("browser_id") and not ipc.ping(name, timeout=1.0):
-        # The daemon died without stopping its browser (e.g. SIGKILL); the
-        # marker still knows which browser to stop.
-        _stop_cloud_browser(marker["browser_id"], strict=True)
-        restart_daemon(name)
-        return
-    restart_daemon(name, require_clean=True)
-
 
 def restart_daemon(name=None, require_clean=False):
     """Best-effort daemon shutdown + socket/pid cleanup.
@@ -1042,219 +1015,6 @@ def restart_daemon(name=None, require_clean=False):
         pass
 
 
-def _browser_use(path, method, body=None):
-    key = auth.get_browser_use_api_key()
-    req = urllib.request.Request(
-        f"{BU_API}{path}",
-        method=method,
-        data=(json.dumps(body).encode() if body is not None else None),
-        headers={"X-Browser-Use-API-Key": key, "Content-Type": "application/json"},
-    )
-    return json.loads(urllib.request.urlopen(req, timeout=60).read() or b"{}")
-
-
-def _stop_cloud_browser(browser_id, strict=False):
-    if not browser_id:
-        return True
-    last_error = None
-    for attempt in range(3):
-        try:
-            _browser_use(f"/browsers/{browser_id}", "PATCH", {"action": "stop"})
-            return True
-        except BaseException as exc:
-            last_error = exc
-            if attempt < 2:
-                time.sleep(0.5 * (attempt + 1))
-    if strict:
-        raise RuntimeError(f"failed to stop remote browser {browser_id}: {last_error}")
-    return False
-
-
-def _cdp_ws_from_url(cdp_url):
-    return json.loads(urllib.request.urlopen(f"{cdp_url}/json/version", timeout=15).read())["webSocketDebuggerUrl"]
-
-
-def _has_local_gui():
-    """True when this machine plausibly has a browser we can open. False on headless servers."""
-    import platform
-    system = platform.system()
-    if system in ("Darwin", "Windows"):
-        return True
-    if system == "Linux":
-        return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-    return False
-
-
-def _show_live_url(url):
-    """Print liveUrl and auto-open it locally if there's a GUI."""
-    import sys, webbrowser
-    if not url: return
-    print(url)
-    if not _has_local_gui():
-        print("(no local GUI — share the liveUrl with the user)", file=sys.stderr)
-        return
-    try:
-        webbrowser.open(url, new=2)
-        print("(opened liveUrl in your default browser)", file=sys.stderr)
-    except Exception as e:
-        print(f"(couldn't auto-open: {e} — share the liveUrl with the user)", file=sys.stderr)
-
-
-def _should_show_remote_live_view():
-    """Whether Cloud provisioning should print and open its interactive live view."""
-    raw = os.environ.get("PD_OPEN_LIVE_URL")
-    if raw is None:
-        return True
-    value = raw.strip().lower()
-    if value in {"0", "false", "no", "off"}:
-        return False
-    if value in {"1", "true", "yes", "on"}:
-        return True
-    raise ValueError("PD_OPEN_LIVE_URL must be one of: 1, true, yes, on, 0, false, no, off")
-
-
-def list_cloud_profiles():
-    """List cloud profiles under the current API key.
-
-    Returns [{id, name, userId, cookieDomains, lastUsedAt}, ...]. `cookieDomains`
-    is the array of domain strings the cloud profile has cookies for — use
-    `len(cookieDomains)` as a cheap 'how much is logged in' summary. Per-cookie
-    detail on a *local* profile before sync: `profile-use inspect --profile <name>`.
-
-    Paginates through all pages — the API caps `pageSize` at 100."""
-    out, page = [], 1
-    while True:
-        listing = _browser_use(f"/profiles?pageSize=100&pageNumber={page}", "GET")
-        items = listing.get("items") if isinstance(listing, dict) else listing
-        if not items:
-            break
-        for p in items:
-            detail = _browser_use(f"/profiles/{p['id']}", "GET")
-            out.append({
-                "id": detail["id"],
-                "name": detail.get("name"),
-                "userId": detail.get("userId"),
-                "cookieDomains": detail.get("cookieDomains") or [],
-                "lastUsedAt": detail.get("lastUsedAt"),
-            })
-        if isinstance(listing, dict) and len(out) >= listing.get("totalItems", len(out)):
-            break
-        page += 1
-    return out
-
-
-def _resolve_profile_name(profile_name):
-    """Find a single cloud profile by exact name; raise if 0 or >1 match."""
-    matches = [p for p in list_cloud_profiles() if p.get("name") == profile_name]
-    if not matches:
-        raise RuntimeError(f"no cloud profile named {profile_name!r} -- call list_cloud_profiles() or sync_local_profile() first")
-    if len(matches) > 1:
-        raise RuntimeError(f"{len(matches)} cloud profiles named {profile_name!r} -- pass profileId=<uuid> instead")
-    return matches[0]["id"]
-
-
-def start_remote_daemon(name="remote", profileName=None, **create_kwargs):
-    """Provision a Browser Use cloud browser and start a daemon attached to it.
-
-    kwargs forwarded to `POST /browsers` (camelCase):
-      profileId        — cloud profile UUID; start already-logged-in. Default: none (clean browser).
-      profileName      — cloud profile name; resolved client-side to profileId via list_cloud_profiles().
-      proxyCountryCode — ISO2 country code (default "us"); pass None to disable the BU proxy.
-      timeout          — minutes, 1..240.
-      customProxy      — {host, port, username, password, ignoreCertErrors}.
-      browserScreenWidth / browserScreenHeight, allowResizing, enableRecording.
-
-    Returns the full browser dict including `liveUrl`. By default, prints that
-    URL and opens it locally when a GUI is detected. Set PD_OPEN_LIVE_URL to
-    0, false, no, or off (case-insensitive) to suppress only those display side
-    effects; the returned URL remains present."""
-    show_live_view = _should_show_remote_live_view()
-    if daemon_alive(name):
-        raise RuntimeError(f"daemon {name!r} already alive -- restart_daemon({name!r}) first")
-    stale = ipc.read_remote_marker(name) or {}
-    if stale.get("browser_id"):
-        # Its daemon died without stopping it (e.g. SIGKILL). The new daemon's
-        # marker would overwrite the only record of it, so stop it first.
-        _stop_cloud_browser(stale["browser_id"], strict=True)
-        ipc.clear_remote_marker(name)
-    if profileName:
-        if "profileId" in create_kwargs:
-            raise RuntimeError("pass profileName OR profileId, not both")
-        create_kwargs["profileId"] = _resolve_profile_name(profileName)
-    browser = _browser_use("/browsers", "POST", create_kwargs)
-    try:
-        ensure_daemon(
-            name=name,
-            env={"PD_CDP_WS": _cdp_ws_from_url(browser["cdpUrl"]), "PD_BROWSER_ID": browser["id"]},
-        )
-    except BaseException as start_error:
-        try:
-            _stop_cloud_browser(browser.get("id"), strict=True)
-        except BaseException as cleanup_error:
-            raise BaseExceptionGroup(
-                "remote daemon startup and cloud browser cleanup both failed",
-                [start_error, cleanup_error],
-            )
-        raise
-    if show_live_view:
-        _show_live_url(browser.get("liveUrl"))
-    return browser
-
-
-def list_local_profiles():
-    """Detected local browser profiles on this machine. Shells out to `profile-use list --json`."""
-    import json, shutil, subprocess
-    if not shutil.which("profile-use"):
-        raise RuntimeError("profile-use not installed -- curl -fsSL https://browser-use.com/profile.sh | sh")
-    return json.loads(subprocess.check_output(["profile-use", "list", "--json"], text=True, encoding="utf-8", errors="replace"))
-
-
-def sync_local_profile(profile_name, browser=None, cloud_profile_id=None,
-                        include_domains=None, exclude_domains=None):
-    """Sync a local profile's cookies to a cloud profile. Returns the cloud UUID.
-
-    Shells out to `profile-use sync` (v1.0.5+). Requires BROWSER_USE_API_KEY.
-    profile-use copies the profile dir to a temp and syncs from the copy, so Chrome
-    can stay open.
-
-    Args:
-      profile_name:       local Chrome profile name (as shown by `list_local_profiles`).
-      browser:            disambiguate when multiple browsers have profiles of the
-                          same name (e.g. "Google Chrome"). Default: any match.
-      cloud_profile_id:   push cookies into this existing cloud profile instead of
-                          creating a new one. Idempotent — call again to refresh
-                          the same profile. Default: create new.
-      include_domains:    only sync cookies for these domains (and subdomains).
-                          Leading dot is optional. Example: ["google.com", "stripe.com"].
-      exclude_domains:    drop cookies for these domains (and subdomains). Applied
-                          before `include_domains` so exclude wins on overlap."""
-    import shutil, subprocess, sys
-    if not shutil.which("profile-use"):
-        raise RuntimeError("profile-use not installed -- curl -fsSL https://browser-use.com/profile.sh | sh")
-    key = auth.get_browser_use_api_key()
-    cmd = ["profile-use", "sync", "--profile", profile_name]
-    if browser:
-        cmd += ["--browser", browser]
-    if cloud_profile_id:
-        cmd += ["--cloud-profile-id", cloud_profile_id]
-    for d in include_domains or []:
-        cmd += ["--domain", d]
-    for d in exclude_domains or []:
-        cmd += ["--exclude-domain", d]
-    r = subprocess.run(cmd, text=True, encoding="utf-8", errors="replace", capture_output=True, env={**os.environ, "BROWSER_USE_API_KEY": key})
-    sys.stdout.write(r.stdout)
-    sys.stderr.write(r.stderr)
-    if r.returncode != 0:
-        raise RuntimeError(f"profile-use sync failed (exit {r.returncode})")
-    # With --cloud-profile-id the tool prints "♻️ Using existing cloud profile"
-    # instead of "Profile created: <uuid>", so we already know the UUID.
-    if cloud_profile_id:
-        return cloud_profile_id
-    m = re.search(r"Profile created:\s+([0-9a-f-]{36})", r.stdout)
-    if not m:
-        raise RuntimeError(f"profile-use did not report a profile UUID (exit {r.returncode})")
-    return m.group(1)
-
 
 def _version():
     """Installed version of the paddock package. Empty string if unknown."""
@@ -1291,78 +1051,6 @@ def _install_mode():
         return "git"
     return "pypi" if _version() else "unknown"
 
-
-def _cache_read():
-    try:
-        return json.loads(VERSION_CACHE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
-def _cache_write(data):
-    try:
-        VERSION_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        VERSION_CACHE.write_text(json.dumps(data))
-        try:
-            os.chmod(VERSION_CACHE, 0o600)
-        except OSError:
-            pass
-    except OSError:
-        pass
-
-
-def _latest_release_tag(force=False):
-    """Return latest PyPI version, or None. Cached for 24h to avoid hammering PyPI."""
-    cache = _cache_read()
-    now = time.time()
-    if not force and cache.get("tag") and now - cache.get("fetched_at", 0) < VERSION_CACHE_TTL:
-        return cache["tag"]
-    try:
-        tag = json.loads(urllib.request.urlopen(PYPI_JSON, timeout=5).read()).get("info", {}).get("version") or ""
-    except Exception:
-        return cache.get("tag")  # fall back to last known
-    tag = tag.lstrip("v")
-    _cache_write({**cache, "tag": tag, "fetched_at": now})
-    return tag or None
-
-
-def _version_tuple(v):
-    """Best-effort PEP 440-ish parse: alpha < beta < rc < final."""
-    m = re.match(r"^\s*v?(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?", v or "", re.I)
-    if not m:
-        return (0, 0, 0, 3, 0)
-    nums = [int(p) for p in m.group(1).split(".")[:3]]
-    nums.extend([0] * (3 - len(nums)))
-    pre = (m.group(2) or "").lower()
-    pre_rank = {"a": 0, "b": 1, "rc": 2}.get(pre, 3)
-    pre_num = int(m.group(3) or 0)
-    return (*nums, pre_rank, pre_num)
-
-
-def check_for_update():
-    """(current, latest, newer_available). latest may be None if the API was unreachable and no cache exists."""
-    cur = _version()
-    latest = _latest_release_tag()
-    newer = bool(cur and latest and _version_tuple(latest) > _version_tuple(cur))
-    return cur, latest, newer
-
-
-def print_update_banner(out=None):
-    """Print the update banner to stderr once per day. Silent when up-to-date or offline."""
-    import sys
-    if os.environ.get("PD_UPDATE_CHECK", "").strip().lower() in {"0", "false", "no", "off"}:
-        return
-    out = out or sys.stderr
-    cache = _cache_read()
-    today = time.strftime("%Y-%m-%d")
-    if cache.get("banner_shown_on") == today:
-        return
-    cur, latest, newer = check_for_update()
-    if not newer:
-        return
-    print(f"[paddock] update available: {cur} -> {latest}", file=out)
-    print(f"[paddock] agents: run `paddock --update -y` to upgrade and restart the daemon", file=out)
-    _cache_write({**cache, "banner_shown_on": today})
 
 
 def _chrome_running():
@@ -1634,15 +1322,6 @@ def run_doctor():
     chrome = _chrome_running()
     daemon = daemon_alive()
     connections = browser_connections()
-    try:
-        auth_state = auth.auth_status()
-    except (auth.AuthError, OSError) as e:
-        auth_state = {"status": "error", "source": None, "reason": str(e)}
-    cloud_auth = auth_state.get("status") == "authenticated"
-    latest = _latest_release_tag()
-    # Only claim an update when we know the installed version — `cur or "(unknown)"`
-    # for display would otherwise be parsed as (0,) and flag every latest as newer.
-    newer = bool(cur and latest and _version_tuple(latest) > _version_tuple(cur))
     cur_display = cur or "(unknown)"
     doc_url = _snap_linux_headless_doc_url()
 
@@ -1654,10 +1333,6 @@ def run_doctor():
     print(f"  platform          {platform.system()} {platform.release()}")
     print(f"  python            {sys.version.split()[0]}")
     print(f"  version           {cur_display} ({mode})")
-    if latest:
-        print(f"  latest release    {latest}" + (" (update available)" if newer else ""))
-    else:
-        print("  latest release    (could not reach PyPI)")
     if platform.system() == "Linux":
         bname, bpath = _doctor_probe_chrome_binary_for_snap()
         if bname and bpath and _is_snap_browser(bpath):
@@ -1676,8 +1351,6 @@ def run_doctor():
             print(f"        {conn['name']} — active page: {title} — {url}")
         else:
             print(f"        {conn['name']} — active page: (no real page)")
-    row("Browser Use cloud auth", cloud_auth, auth_state.get("source") or auth_state.get("reason") or f"optional: {cli_name()} auth login")
-    # Core health = chrome + daemon. Cloud auth is optional.
     return 0 if (chrome and daemon) else 1
 
 
@@ -1710,101 +1383,4 @@ def run_doctor_json(require_existing_daemon=False):
     return 0 if healthy else 1
 
 
-def _prompt_yes(question, default_yes=True, yes=False):
-    if yes:
-        return True
-    suffix = "[Y/n]" if default_yes else "[y/N]"
-    try:
-        ans = input(f"{question} {suffix} ").strip().lower()
-    except EOFError:
-        return default_yes
-    if not ans:
-        return default_yes
-    return ans.startswith("y")
 
-
-def _uv_manages_paddock():
-    """True when `uv tool list` shows paddock, i.e. `uv tool upgrade` owns it.
-
-    Unknown counts as managed: if uv cannot be run or its output is unreadable we
-    stay quiet rather than tell a uv user to reinstall with pip.
-    """
-    try:
-        listed = subprocess.run(["uv", "tool", "list"], capture_output=True, text=True)
-    except OSError:
-        return True
-    if listed.returncode != 0:
-        return True
-    # `uv tool list` prints one "name vX.Y.Z" line per tool, then its executables as
-    # "- exe" lines. Match the entry name, so a tool merely containing our name (say
-    # my-paddock-wrapper) cannot silence the hint for a real pip install.
-    for line in (listed.stdout or "").splitlines():
-        entry = line.strip()
-        if entry.startswith("-"):
-            continue
-        if entry.split(" ", 1)[0] == "paddock":
-            return True
-    return False
-
-
-def run_update(yes=False):
-    """Pull the latest version and (after prompt) restart the daemon so it picks up changed code.
-
-    Exit 0 on success, non-zero on failure."""
-    import subprocess, sys
-    cur, latest, newer = check_for_update()
-    # Only short-circuit as "up to date" when we actually know the installed
-    # version. Otherwise `newer=False` just means "couldn't compare" — proceed.
-    if cur and latest and not newer:
-        print(f"paddock is up to date ({cur}).")
-        return 0
-    if cur and latest:
-        print(f"updating paddock: {cur} -> {latest}")
-    elif latest:
-        print(f"installed version unknown; will try to update to {latest}.")
-    else:
-        print("could not reach PyPI; will try to update anyway.")
-
-    mode = _install_mode()
-    if mode == "git":
-        repo = _repo_dir()
-        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
-        if status.returncode != 0:
-            print(f"git status failed: {status.stderr.strip()}", file=sys.stderr)
-            return 1
-        if status.stdout.strip():
-            print(f"refusing to update: uncommitted changes in {repo}", file=sys.stderr)
-            print("commit or stash them first, or run `git -C %s pull` yourself." % repo, file=sys.stderr)
-            return 1
-        r = subprocess.run(["git", "-C", str(repo), "pull", "--ff-only"])
-        if r.returncode != 0:
-            return r.returncode
-    elif mode == "pypi":
-        tool_upgrade = subprocess.run(["uv", "tool", "upgrade", "paddock"])
-        if tool_upgrade.returncode != 0:
-            # `uv tool upgrade` only manages what `uv tool install` put there, so a pip
-            # or pipx install fails here with "`paddock` is not installed" and
-            # no way forward. Point only those users at the documented install: when the
-            # tool IS uv-managed the failure is uv's own (offline, auth) and its message
-            # already stands, so adding a pip hint there would just mislead.
-            if not _uv_manages_paddock():
-                print(
-                    "if you installed with pip or pipx, upgrade with: "
-                    "uv tool install --python 3.12 --upgrade --force paddock",
-                    file=sys.stderr,
-                )
-            return tool_upgrade.returncode
-    else:
-        print("unknown install mode; can't auto-update.", file=sys.stderr)
-        return 1
-
-    # Invalidate banner/tag cache so the new version doesn't keep nagging.
-    cache = _cache_read()
-    cache.pop("banner_shown_on", None)
-    _cache_write(cache)
-
-    # The daemon only holds the browser connection; new helpers work through it as
-    # is. Restarting it would make Chrome ask to Allow again. A protocol change is
-    # handled on the next call, once no other agent is using the daemon.
-    print("update complete. The running daemon keeps its browser connection.")
-    return 0

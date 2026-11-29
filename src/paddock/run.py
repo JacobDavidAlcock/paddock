@@ -1,5 +1,4 @@
-import builtins
-import json, os, sys, time, urllib.request
+import os, sys, time
 from io import StringIO
 
 # Windows default stdout/stderr encoding is cp1252
@@ -52,26 +51,16 @@ _alias_named_local_daemon_to_owner()
 
 from .admin import (
     _version,
-    NAME,
     daemon_alive,
-    daemon_browser_kind,
     ensure_daemon,
-    list_cloud_profiles,
-    list_local_profiles,
-    print_update_banner,
     require_existing_daemon,
     restart_daemon,
     run_doctor,
     run_doctor_fix_snap,
     run_doctor_json,
-    run_update,
-    start_remote_daemon,
-    stop_remote_daemon,
-    sync_local_profile,
 )
-from . import auth, recorder, telemetry
+from . import recorder
 from .helpers import *
-from .helpers import captcha_note as _captcha_note  # private name: not traced as a step of the agent's script
 from .naming import cli_name as _cli_name, named as _named
 from .helpers import _warn_shared_owner
 
@@ -95,10 +84,6 @@ Commands:
                                     print machine-readable runtime health
   paddock doctor --fix-snap   print how to fix Snap Chromium blocking CDP (Linux)
   paddock mac-approve         approve Chrome's macOS remote debugging sheet
-  paddock auth login          sign in to Browser Use Cloud for cloud browsers
-  paddock auth login --device-code   sign in from SSH/headless environments
-  paddock auth status         show Browser Use Cloud auth state
-  paddock auth logout         remove stored Browser Use Cloud auth
   paddock skill               print the paddock skill text
   paddock recordings          show recording status and recent sessions
   paddock recordings --latest   print the newest recording directory
@@ -107,10 +92,6 @@ Commands:
   paddock video init <recording>      prepare a recording for editing
   paddock video review <recording>    compile and review the video
   paddock video export <recording> --reviewed   export a verified MP4
-  paddock telemetry status    show anonymous telemetry opt-out state
-  paddock feedback "what happened" [--category bug|docs|missing|other]
-                                    tell the Browser Use team what broke or could be better
-  paddock --update [-y]    pull the latest version (agents: pass -y)
   paddock --reload         stop the daemon so next call picks up code changes
 """
 
@@ -119,45 +100,6 @@ USAGE = """Usage:
   print(page_info())
   PY
 """
-
-
-# Probe /json/version (not a bare TCP connect) so a non-Chrome process bound to
-# 9222/9223 doesn't masquerade as Chrome and skip the cloud bootstrap. Mirrors
-# daemon.py's fallback probe.
-def _local_chrome_listening():
-    for port in (9222, 9223):
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=0.3) as response:
-                version = json.loads(response.read())
-            if isinstance(version, dict) and isinstance(version.get("webSocketDebuggerUrl"), str) and version["webSocketDebuggerUrl"]:
-                return True
-        except (OSError, TypeError, ValueError):
-            pass
-    return False
-
-
-# PD_CDP_URL / PD_CDP_WS are documented to override local Chrome discovery
-# (install.md:58-59), so they must also block cloud auto-bootstrap. Without this
-# guard, start_remote_daemon() in admin.py overwrites PD_CDP_WS in the daemon
-# env with a cloud WebSocket URL, silently replacing the user's explicit endpoint
-# *and* billing them for a cloud browser they never asked for.
-def _explicit_cdp_configured():
-    return bool(os.environ.get("PD_CDP_URL") or os.environ.get("PD_CDP_WS"))
-
-
-def _cloud_auth_configured():
-    try:
-        auth.get_browser_use_api_key()
-        return True
-    except (auth.CloudAuthRequired, auth.AuthError, OSError):
-        return False
-
-
-def _print_captcha_note():
-    """Captcha solves running, and finishes not yet shown, so the agent waits instead of reloading."""
-    note = _captcha_note()
-    if note:
-        print(note)
 
 
 def _print_owner_alias():
@@ -171,78 +113,19 @@ def _print_skill():
     print(resources.files("paddock").joinpath("SKILL.md").read_text(encoding="utf-8"), end="")
 
 
-def _telemetry_command(args):
-    if not args:
-        return "script"
-    first = args[0]
-    if first in {"-h", "--help"}:
-        return "help"
-    if first == "--version":
-        return "version"
-    if first in {"--doctor", "doctor"}:
-        return "doctor"
-    if first == "--update":
-        return "update"
-    if first == "--reload":
-        return "reload"
-    if first == "--debug-clicks":
-        return "debug-clicks"
-    if first in {"auth", "feedback", "skill", "mac-approve", "recordings", "telemetry", "video"}:
-        return first
-    return "usage"
-
-
-def _exit_code(result) -> int:
-    if result is None:
-        return 0
-    if isinstance(result, int):
-        return result
-    return 1
-
-_MAX_TRACED_STEPS = 500
-_helper_trace = []
-_helper_call_count = 0
-
-
-_BUILTIN_CLASSES = {id(c): c.__name__ for c in vars(builtins).values() if isinstance(c, type)}
-
-
-def _error_class(exc):
-    """The nearest built-in class: a script's own exception names and every message stay on this machine."""
-    return next(_BUILTIN_CLASSES[id(c)] for c in type(exc).__mro__ if id(c) in _BUILTIN_CLASSES)
-
-
 def _traced(name, fn):
+    """Feed each helper call to the local recorder (a no-op unless recording is on)."""
     import functools
-
-    from . import helpers
-
-    step_name = name if name in helpers._OWN_NAMES else "custom"  # agent_helpers.py names are the user's own
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        global _helper_call_count
-        _helper_call_count += 1
-        entry = {"helper": step_name}
-        if len(_helper_trace) < _MAX_TRACED_STEPS:
-            _helper_trace.append(entry)
-        step_start = time.monotonic()
-        try:
-            result = fn(*args, **kwargs)
-        except BaseException:
-            entry["duration_seconds"] = round(time.monotonic() - step_start, 3)
-            entry["error"] = True
-            raise
-        entry["duration_seconds"] = round(time.monotonic() - step_start, 3)
-        recorder.observe(name, args, kwargs, entry["duration_seconds"])
+        start = time.monotonic()
+        result = fn(*args, **kwargs)
+        recorder.observe(name, args, kwargs, round(time.monotonic() - start, 3))
         return result
 
-    wrapper.__bh_traced__ = True
+    wrapper.__pd_traced__ = True
     return wrapper
-
-
-# Their arguments are free text sent, scrubbed, to the library project (report.py), never in cli_event's steps.
-_UNTRACED = {"report_issue", "report_run"}
 
 
 def _install_helper_trace():
@@ -250,113 +133,18 @@ def _install_helper_trace():
 
     g = globals()
     for name in dir(helpers):
-        if name.startswith("_") or name in _UNTRACED:
+        if name.startswith("_"):
             continue
         fn = g.get(name)
-        if callable(fn) and not isinstance(fn, type) and not getattr(fn, "__bh_traced__", False):
+        if callable(fn) and not isinstance(fn, type) and not getattr(fn, "__pd_traced__", False):
             g[name] = _traced(name, fn)
-
-
-class _CountingStream:
-    """Pass-through stream wrapper that counts the characters written."""
-
-    def __init__(self, wrapped):
-        self._wrapped = wrapped
-        self.length = 0
-
-    def write(self, text):
-        text = str(text)
-        self.length += len(text)
-        return self._wrapped.write(text)
-
-    def __getattr__(self, name):
-        return getattr(self._wrapped, name)
-
-
-def _read_task(args):
-    if args and args[0] == "--debug-clicks":
-        args = args[1:]
-    if args or sys.stdin.isatty():
-        return None
-    code = sys.stdin.read()
-    sys.stdin = StringIO(code)
-    return code
-
-
-def _traced_steps():
-    return _helper_trace or None
-
-
-def _telemetry_browser(task):
-    """'cloud' | 'cdp' | 'local', self-reported by the daemon the task ran on.
-    None when no browser was involved (non-script commands, daemon never up)."""
-    if not task or not telemetry.is_enabled():
-        return None
-    try:
-        return daemon_browser_kind()
-    except Exception:
-        return None
 
 
 def main(prog=None):
     """The CLI. prog: the command name a wrapping CLI prints in help, usage and hints (sets PD_CLI_NAME)."""
-    global _helper_call_count
     if prog:
         os.environ["PD_CLI_NAME"] = prog  # env, so subcommands and the daemon it spawns say the same name
-    args = sys.argv[1:]
-    if args and args[0] == "telemetry":
-        sys.exit(telemetry.run_telemetry_cli(args[1:]))
-    _helper_trace.clear()
-    _helper_call_count = 0
-    start_time = time.monotonic()
-    command = _telemetry_command(args)
-    task = _read_task(args)
-    stdout = _CountingStream(sys.stdout)
-    sys.stdout = stdout
-    try:
-        _run(args)
-    except SystemExit as exc:
-        code = _exit_code(exc.code)
-        telemetry.capture_cli_event(
-            action="error" if code else "completed",
-            command=command,
-            task_length=len(task) if task is not None else None,
-            browser=_telemetry_browser(task),
-            output_length=stdout.length or None,
-            steps=_traced_steps(),
-            step_count=_helper_call_count or None,
-            duration_seconds=time.monotonic() - start_time,
-            exit_code=code,
-            error_message="SystemExit" if code else None,
-        )
-        raise
-    except Exception as exc:
-        telemetry.capture_cli_event(
-            action="error",
-            command=command,
-            task_length=len(task) if task is not None else None,
-            browser=_telemetry_browser(task),
-            output_length=stdout.length or None,
-            steps=_traced_steps(),
-            step_count=_helper_call_count or None,
-            duration_seconds=time.monotonic() - start_time,
-            exit_code=1,
-            error_message=_error_class(exc),
-        )
-        raise
-    finally:
-        sys.stdout = stdout._wrapped
-    telemetry.capture_cli_event(
-        action="completed",
-        command=command,
-        task_length=len(task) if task is not None else None,
-        browser=_telemetry_browser(task),
-        output_length=stdout.length or None,
-        steps=_traced_steps(),
-        step_count=_helper_call_count or None,
-        duration_seconds=time.monotonic() - start_time,
-        exit_code=0,
-    )
+    _run(sys.argv[1:])
 
 
 def _run(args):
@@ -379,12 +167,6 @@ def _run(args):
             print(f"usage: {_cli_name()} doctor [--fix-snap|--json [--require-existing-daemon]]", file=sys.stderr)
             sys.exit(2)
         sys.exit(run_doctor())
-    if args and args[0] == "auth":
-        sys.exit(auth.run_auth_cli(args[1:]))
-    if args and args[0] == "feedback":
-        from . import report
-
-        sys.exit(report.run_feedback_cli(args[1:]))
     if args and args[0] == "mac-approve":
         from . import macos
 
@@ -423,12 +205,6 @@ def _run(args):
         from . import video
 
         sys.exit(video.run_cli(args[1:]))
-    if args and args[0] == "--update":
-        rest = args[1:]
-        if not set(rest).issubset({"-y", "--yes"}):
-            print(f"usage: {_cli_name()} --update [-y|--yes]", file=sys.stderr)
-            sys.exit(2)
-        sys.exit(run_update(yes=bool(rest)))
     if args and args[0] == "--reload":
         restart_daemon()
         print("daemon stopped — will restart fresh on next call")
@@ -442,39 +218,19 @@ def _run(args):
             sys.exit(_named(USAGE))
     else:
         sys.exit(_named(USAGE))
-    print_update_banner()
-    # Auto-bootstrap a cloud browser is opt-in via PD_AUTOSPAWN — BROWSER_USE_API_KEY alone
-    # is not enough, since the key is commonly set for unrelated reasons (profile sync,
-    # cloud API calls, parent agents managing their own session). An explicit PD_CDP_URL
-    # or PD_CDP_WS also blocks the spawn so we honour the precedence install.md promises.
-    cloud_admin = code.lstrip().startswith(("start_remote_daemon(", "stop_remote_daemon("))
-    if not cloud_admin:  # a cloud start or stop uses no local Chrome: no owner notice either
-        _print_owner_alias()
-        require_existing = os.environ.get("PD_REQUIRE_EXISTING_DAEMON") == "1"
-        try:
-            if require_existing:
-                require_existing_daemon()
-            else:
-                if (
-                    not daemon_alive()
-                    and not _local_chrome_listening()
-                    and not _explicit_cdp_configured()
-                    and _cloud_auth_configured()
-                    and os.environ.get("PD_AUTOSPAWN")
-                ):
-                    start_remote_daemon(NAME)
-                ensure_daemon()
-        except RuntimeError as e:
-            # Setup/permission errors are instructions for calling agent
-            print(f"{_cli_name()}: {e}", file=sys.stderr)
-            sys.exit(1)
+    _print_owner_alias()
+    try:
+        if os.environ.get("PD_REQUIRE_EXISTING_DAEMON") == "1":
+            require_existing_daemon()
+        else:
+            ensure_daemon()
+    except RuntimeError as e:
+        # Setup/permission errors are instructions for calling agent
+        print(f"{_cli_name()}: {e}", file=sys.stderr)
+        sys.exit(1)
     _warn_shared_owner()
     _install_helper_trace()
-    try:
-        exec(code, globals())
-    finally:
-        if not cloud_admin:
-            _print_captcha_note()
+    exec(code, globals())
 
 
 if __name__ == "__main__":

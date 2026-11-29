@@ -5,7 +5,7 @@ description: "Control a real browser via CDP: clicking, typing, navigation, logg
 
 # paddock
 
-Direct browser control via CDP. For task-specific edits, use `agent-workspace/agent_helpers.py`. For setup, install, or connection problems, read https://github.com/browser-use/browser-harness/blob/main/install.md.
+Direct browser control via CDP. For task-specific edits, use `agent-workspace/agent_helpers.py`. For setup, install, or connection problems, read https://__UPSTREAM__/blob/main/install.md.
 
 ## When Not to Use
 
@@ -56,7 +56,7 @@ PY
 
 ## Setup and Connection
 
-The browser is usually already connected. Read one of these only when it is not, or when the task asks for it. They sit next to this file in `interaction-skills/` and at https://github.com/browser-use/browser-harness/tree/main/interaction-skills.
+The browser is usually already connected. Read one of these only when it is not, or when the task asks for it. They sit next to this file in `interaction-skills/` and at https://__UPSTREAM__/tree/main/interaction-skills.
 
 - `local-chrome.md`: attaching to the running Chrome, the Allow prompt, `--doctor`, `mac-approve`.
 - `remote-browsers.md`: Browser Use cloud browsers: auth, `start_remote_daemon(name)`, parallel or isolated work.
@@ -64,7 +64,7 @@ The browser is usually already connected. Read one of these only when it is not,
 
 ## Interaction Skills
 
-If you get stuck on a browser mechanic, check https://github.com/browser-use/browser-harness/tree/main/interaction-skills.
+If you get stuck on a browser mechanic, check https://__UPSTREAM__/tree/main/interaction-skills.
 
 - connection.md
 - cookies.md
