@@ -913,6 +913,18 @@ def test_ask_waits_for_the_persons_answer(monkeypatch):
     assert (st["answer"], st["note"]) == ("deny", "too expensive")
 
 
+def test_an_answer_given_between_still_waiting_and_the_next_ask_is_not_lost(monkeypatch):
+    monkeypatch.setattr(daemon, "_notify", lambda _: None)
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    [a] = _run(d, meta("ask", tab="t1", message="Pick a plan?"))  # ask_human() timed out: still-waiting
+    _run(d, {**meta("answer", tab="t1", answer="done", note="Pro"), "person": True})
+    [again] = _run(d, meta("ask", tab="t1", message="Pick a plan?"))  # the agent asks again, as told
+    assert again["ask"] == a["ask"] and _run(d, meta("ask_status", tab="t1"))[0]["ask"]["note"] == "Pro"
+    [later] = _run(d, meta("ask", tab="t1", message="Pick a plan?"))  # delivered: the same words later are a new question
+    assert later["ask"] != a["ask"] and _run(d, meta("ask_status", tab="t1"))[0]["ask"]["answer"] is None
+
+
 def test_release_by_task_or_by_the_session_that_opened_them():
     d = _daemon(PERSON)
     _run(d, meta("new_tab", task="checkout"), meta("new_tab", task="research"), meta("new_tab", owner="other-session"))

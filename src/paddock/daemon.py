@@ -1294,13 +1294,17 @@ class Daemon:
             return {"target_id": None}
         if meta == "ask_status":
             t = self._resolve(req, gate=False, touch=False)
+            if t.ask and t.ask.get("answer"):
+                t.ask["delivered"] = True  # the agent has its answer: the same question asked later is a new one
             return {"ask": t.ask}
         if meta == "ask":  # works on a paused tab too: asking is how an agent waits for the person
             t = self._resolve(req, gate=False)
             kind = "approve" if req.get("kind") == "approve" else "ask"
             message = _clip(req.get("message") or "", 300)
-            if t.ask and t.ask.get("answer") is None and t.ask["message"] == message and t.ask["kind"] == kind:
-                return {"tab": t.handle, "ask": t.ask["id"]}  # the same question asked again: keep waiting on it
+            if t.ask and not t.ask.get("delivered") and t.ask["message"] == message and t.ask["kind"] == kind:
+                # The same question asked again (after still-waiting): keep waiting on it, or collect the answer the
+                # person gave in between.
+                return {"tab": t.handle, "ask": t.ask["id"]}
             t.ask = {"id": os.urandom(4).hex(), "kind": kind, "message": message, "answer": None, "note": "", "at": time.time()}
             _notify(f"{t.label or 'An agent'} ({t.handle}): {t.ask['message']}")
             if req.get("activate"):
