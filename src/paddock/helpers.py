@@ -692,8 +692,28 @@ def _ref(ref, action, text=None):
     expr = f"{_REF_JS}({json.dumps(local)}, {json.dumps(action)}, {json.dumps(text)})"
     r = _runtime_evaluate(expr, session_id=f["session"], frame=f["target"]) if f else _runtime_evaluate(expr)
     if r.get("error"):
+        if r["error"].startswith("ref-stale") and not f and (again := _reattach(local)):
+            print(f"({ref} was replaced by the page; acted on {again}, the same element)", file=sys.stderr)
+            return _ref(again, action, text)
         raise RuntimeError(r["error"].replace(local, ref, 1))
     return r, f
+
+
+def _reattach(ref):
+    """The element now standing where the page replaced `ref`'s (same document: a re-render, not a navigation), found
+    by role, name and position in the agent's last snapshot; None unless that is unambiguous."""
+    from .workflow import parse, nth_of
+    last = parse(_runtime_evaluate("(window.__pd && window.__pd.last || []).join('\\n')") or "")
+    found = nth_of(last, ref)
+    if not found:
+        return None  # a new document (its listing is gone) or a ref from an older snapshot
+    role, name, nth = found
+    expr = (f"(() => {{ const S = window.__pd, keep = S && S.last; const out = {_SNAPSHOT_JS}(5000, false, '', null, false);"
+            " if (keep) window.__pd.last = keep; return out; })()")  # a full listing; the agent's snapshot stays its own
+    hits = [r for r, ro, na in parse(_runtime_evaluate(expr) or "") if (ro, na) == (role, name) and ":" not in r]
+    before = sum(1 for _, ro, na in last if (ro, na) == (role, name))
+    # The same number of such elements as in the snapshot: "the 2nd one" still means the same thing.
+    return hits[nth] if len(hits) == before and hits[nth] != ref else None
 
 
 def _point(ref, timeout):

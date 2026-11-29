@@ -80,6 +80,18 @@ def test_a_ref_from_an_old_page_is_ref_stale(browser):
     assert out.returncode == 1 and "ref-stale" in out.stderr
 
 
+def test_a_ref_whose_element_the_page_re_rendered_finds_its_replacement(browser):
+    """Same document, element replaced by an identical one (a framework re-render): act on the new one, and say so."""
+    run, _ = browser
+    tab = run("print(new_tab('BASE/form')); wait_for_load()").split()[-1]
+    email = _ref(run("print(snapshot())", tab), 'textbox "Email"')
+    run("js(\"const e = document.querySelector('input[type=email]'); e.replaceWith(e.cloneNode(true))\", world='page')", tab)
+    out = run(f"fill({email!r}, 'me@example.com'); print(js(\"document.querySelector('input[type=email]').value\"))",
+              tab, check=False)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == "me@example.com" and "was replaced by the page" in out.stderr
+
+
 def test_the_page_sees_no_harness(browser):
     run, _ = browser
     tab = run("print(new_tab('BASE/form')); wait_for_load()").split()[-1]

@@ -968,3 +968,15 @@ def test_type_text_inserts_once_or_presses_each_key(monkeypatch):
     helpers.type_text("hi")
     helpers.type_text("ok", keys=True)
     assert sent == [("Input.insertText", {"text": "hi"})] and keys == ["o", "k"]
+
+
+def test_a_replaced_element_is_found_again_only_when_unambiguous():
+    last = '[r2] button "Save"\n[r3] button "Save"\n[r4] link "Help"'
+    def evaluate(now):
+        return lambda expr, *a, **k: last if "window.__pd.last || []" in expr else now
+    with patch("paddock.helpers._runtime_evaluate", side_effect=evaluate('[r2] button "Save"\n[r9] button "Save"')):
+        assert helpers._reattach("r3") == "r9"  # the second "Save" was re-rendered: still the second one
+    with patch("paddock.helpers._runtime_evaluate", side_effect=evaluate('[r2] button "Save"')):
+        assert helpers._reattach("r3") is None  # one "Save" fewer: which one it meant is no longer clear
+    with patch("paddock.helpers._runtime_evaluate", side_effect=evaluate('[r2] button "Save"\n[r9] button "Save"')):
+        assert helpers._reattach("r7") is None  # not in the last snapshot (an older one, or a new document)
