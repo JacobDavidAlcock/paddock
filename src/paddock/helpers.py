@@ -416,7 +416,8 @@ def capture_screenshot(path=None, full=False, max_dim=None):
 
 # --- snapshot: the page as compact text, with refs to act on ---
 # Runs in the harness's isolated world, so the refs it keeps (window.__pd there) are invisible to the page.
-_SNAPSHOT_JS = r"""((limit, diff) => {
+# Same-site iframes are walked in place; cross-site iframes get their own pass (snapshot() below).
+_SNAPSHOT_JS = r"""((limit, diff, prefix) => {
 const S = window.__pd || (window.__pd = {refs: new Map(), ids: new WeakMap(), n: 0, last: null});
 const ROLES = new Set(["button","link","checkbox","radio","tab","menuitem","menuitemcheckbox","menuitemradio","option",
   "switch","textbox","combobox","searchbox","slider","spinbutton","treeitem","listbox"]);
@@ -442,8 +443,8 @@ const roleOf = e => {
   return null;
 };
 const nameOf = e => {
-  const by = e.getAttribute("aria-labelledby");
-  const labelled = by && by.split(/\s+/).map(id => document.getElementById(id)).filter(Boolean).map(n => n.innerText).join(" ");
+  const by = e.getAttribute("aria-labelledby"), doc = e.ownerDocument;
+  const labelled = by && by.split(/\s+/).map(id => doc.getElementById(id)).filter(Boolean).map(n => n.innerText).join(" ");
   const label = e.labels && e.labels.length ? e.labels[0].innerText : "";
   const img = e.querySelector && e.querySelector("img[alt]");
   return clip(e.getAttribute("aria-label") || labelled || label || e.getAttribute("placeholder") || e.getAttribute("title")
@@ -458,10 +459,17 @@ const visible = e => {
 const lines = [];
 let more = 0;
 const visit = root => {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  const walker = root.ownerDocument ? root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)
+                                    : document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
   for (let e = walker.currentNode; e; e = walker.nextNode()) {
     if (e.nodeType !== 1) continue;
     if (e.shadowRoot) visit(e.shadowRoot);
+    if (e.tagName === "IFRAME" || e.tagName === "FRAME") {
+      let doc = null;
+      try { doc = e.contentDocument; } catch (_) {}
+      if (doc && doc.body && visible(e)) visit(doc.body);  // same-site: walked in place; cross-site: null here
+      continue;
+    }
     const h = /^H[1-3]$/.test(e.tagName);
     const role = h ? null : roleOf(e);
     if (!h && !role) continue;
@@ -471,7 +479,7 @@ const visit = root => {
     let id = S.ids.get(e);
     if (!id) { id = "r" + (++S.n); S.ids.set(e, id); }
     S.refs.set(id, new WeakRef(e));
-    let line = "[" + id + "] " + role + ' "' + nameOf(e) + '"';
+    let line = "[" + prefix + id + "] " + role + ' "' + nameOf(e) + '"';
     if (role === "textbox" || role === "searchbox" || role === "combobox" || role === "slider" || role === "spinbutton") {
       const v = e.tagName === "SELECT" ? (e.selectedOptions[0] ? e.selectedOptions[0].text : "") : e.isContentEditable ? e.innerText : e.value;
       if (v) line += " = " + JSON.stringify(e.type === "password" ? "•••" : clip(v, 60));
@@ -492,7 +500,7 @@ S.last = lines;
 if (diff && prev) {
   const was = new Set(prev), now = new Set(lines);
   const out = prev.filter(l => !now.has(l)).map(l => "- " + l).concat(lines.filter(l => !was.has(l)).map(l => "+ " + l));
-  return out.length ? out.join("\n") : "(no change)";
+  return out.length ? out.join("\n") : "";
 }
 return lines.join("\n");
 })"""
@@ -508,7 +516,6 @@ if (action === "select") {
   e.dispatchEvent(new Event("change", {bubbles: true}));
   return {value: opt.text};
 }
-e.scrollIntoView({block: "center", inline: "center", behavior: "instant"});
 if (action === "focus") {
   e.focus();
   if ((e.tagName === "INPUT" || e.tagName === "TEXTAREA") && e.select) e.select();
@@ -516,58 +523,317 @@ if (action === "focus") {
   return {tag: e.tagName};
 }
 if (action === "value") return {value: e.isContentEditable ? e.innerText : e.value};
+e.scrollIntoView({block: "center", inline: "center", behavior: "instant"});
+// Same-site iframes: add each frame element's offset, so the point is in the top page's viewport.
+let ox = 0, oy = 0;
+for (let v = e.ownerDocument.defaultView; v && v !== window; v = v.parent) {
+  const f = v.frameElement;
+  if (!f) break;
+  const fr = f.getBoundingClientRect();
+  ox += fr.left + f.clientLeft; oy += fr.top + f.clientTop;
+}
+const doc = e.ownerDocument;
 // An inline element that wraps has one box per line: its bounding box's center can be on another element.
 const boxes = [...e.getClientRects()].filter(b => b.width > 0 && b.height > 0);
 const inside = n => { for (; n; n = n.parentNode || n.host) if (n === e) return true; return false; };
 let best = null;
 for (const b of boxes.length ? boxes : [e.getBoundingClientRect()]) {
-  const x = b.left + b.width / 2, y = b.top + b.height / 2, top = document.elementFromPoint(x, y);
-  if (inside(top)) return {x, y, covered: null};
+  const x = b.left + b.width / 2, y = b.top + b.height / 2, top = doc.elementFromPoint(x, y);
+  if (inside(top)) { best = {x, y, top: null}; break; }
   best = best || {x, y, top};
 }
 let n = e;
-while (n && n !== best.top) n = n.parentNode || n.host;  // the hit is an ancestor (a label around it): not covered
-return {x: best.x, y: best.y, covered: !best.top || n ? null : best.top.tagName.toLowerCase() + (best.top.id ? "#" + best.top.id : "")};
+while (n && best.top && n !== best.top) n = n.parentNode || n.host;  // the hit is an ancestor (a label around it): not covered
+const covered = !best.top || n ? null : best.top.tagName.toLowerCase() + (best.top.id ? "#" + best.top.id : "");
+// What the click would commit to: payments and destructive actions can need the person's approval.
+const words = ((e.innerText || "") + " " + (e.value || "") + " " + (e.getAttribute("aria-label") || "")).trim();
+const form = e.closest("form");
+const submits = !!form && (e.type === "submit" || e.type === "image");
+const card = form && form.querySelector('[autocomplete^="cc-"], input[name*="card" i], input[name*="cvc" i], input[name*="cvv" i]');
+const pay = /\b(pay|purchase|buy|place (your )?order|complete (order|purchase)|confirm (order|payment|purchase)|subscribe|donate|transfer|send money)\b/i;
+const destroy = /\b(delete|remove|close account|cancel (subscription|membership|account)|unsubscribe)\b/i;
+const risk = pay.test(words) || (submits && card) ? "payment" : destroy.test(words) ? "destructive" : submits ? "submit" : null;
+const r = e.getBoundingClientRect();
+return {x: best.x + ox, y: best.y + oy, covered, risk, name: words.slice(0, 80), disabled: !!(e.disabled || e.getAttribute("aria-disabled") === "true"),
+        box: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)], host: location.host};
 })"""
+
+# Resolves when the DOM has been quiet for 350 ms (at most 2.5 s): the page has reacted to the action.
+_SETTLE_JS = r"""new Promise(done => {
+  let quiet = setTimeout(end, 350); const cap = setTimeout(end, 2500);
+  const mo = new MutationObserver(() => { clearTimeout(quiet); quiet = setTimeout(end, 350); });
+  mo.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+  function end() { mo.disconnect(); clearTimeout(quiet); clearTimeout(cap); done(true); }
+})"""
+
+
+def _frames():
+    """Cross-site iframes of this script's tab: [{frame, session, target, url}]."""
+    try:
+        return _send({"meta": "frames"}).get("frames") or []
+    except RuntimeError:
+        return []
+
+
+def _frame(fid):
+    f = next((f for f in _frames() if f["frame"] == fid), None)
+    if f is None:
+        raise RuntimeError(f"ref-stale: frame {fid} is gone (it navigated or closed). Call snapshot() again.")
+    return f
 
 
 def snapshot(diff=False, limit=300):
     """The page as compact text: one line per visible interactive element, `[r12] button "Save"`,
-    plus h1-h3 headings. Act on refs with click("r12"), fill("r7", "text"), select("r3", "UK").
+    plus h1-h3 headings; cross-site iframes follow as `frame f1 <host>` with refs like `f1:r3`.
+    Act with click("r12"), fill("r7", "text"), select("r3", "UK").
     diff=True returns only the lines that changed since the last snapshot of this page."""
-    return _runtime_evaluate(f"{_SNAPSHOT_JS}({int(limit)}, {json.dumps(bool(diff))})", retry=True)
+    out = _runtime_evaluate(f"{_SNAPSHOT_JS}({int(limit)}, {json.dumps(bool(diff))}, '')", retry=True)
+    parts = [out] if out else []
+    for f in _frames():
+        try:
+            lines = _runtime_evaluate(f"{_SNAPSHOT_JS}({int(limit)}, {json.dumps(bool(diff))}, {json.dumps(f['frame'] + ':')})",
+                                      session_id=f["session"], frame=f["target"])
+        except RuntimeError:
+            continue  # the frame went away while we looked
+        if lines:
+            parts.append(f"frame {f['frame']} {urlparse(f['url']).netloc}\n{lines}")
+    return "\n".join(parts) if parts else ("(no change)" if diff else "(nothing interactive is visible)")
 
 
 def _ref(ref, action, text=None):
-    r = _runtime_evaluate(f"{_REF_JS}({json.dumps(ref)}, {json.dumps(action)}, {json.dumps(text)})")
+    """Run _REF_JS for `ref` ("r12", or "f1:r3" in a cross-site iframe). Returns its result and the frame (or None)."""
+    fid, _, local = ref.rpartition(":")
+    f = _frame(fid) if fid else None
+    expr = f"{_REF_JS}({json.dumps(local)}, {json.dumps(action)}, {json.dumps(text)})"
+    r = _runtime_evaluate(expr, session_id=f["session"], frame=f["target"]) if f else _runtime_evaluate(expr)
     if r.get("error"):
-        raise RuntimeError(r["error"])
-    return r
+        raise RuntimeError(r["error"].replace(local, ref, 1))
+    return r, f
 
 
-def click(ref, button="left", clicks=1):
-    """Click element `ref` from snapshot(): scrolls it into view, then a real mouse click at its center.
-    Prints a warning when another element covers that point (an overlay or cookie banner)."""
-    r = _ref(ref, "point")
-    if r.get("covered"):
-        print(f"click {ref}: covered by {r['covered']}")
-    click_at_xy(r["x"], r["y"], button=button, clicks=clicks)
+def _point(ref, timeout):
+    """Wait until `ref` is actionable (visible, enabled, not moving, not covered), up to `timeout` s.
+    Returns where to click in the tab's viewport; one that stays covered is returned with `covered` set."""
+    deadline, last, r = time.monotonic() + timeout, None, None
+    while True:
+        r, f = _ref(ref, "point")
+        if f:  # a cross-site iframe: its own session takes the mouse events, in its own coordinates
+            owner = cdp("DOM.getFrameOwner", frameId=f["target"])
+            cdp("DOM.scrollIntoViewIfNeeded", backendNodeId=owner["backendNodeId"])
+            r["session"] = f["session"]
+        steady = last is not None and last == r["box"]
+        if steady and not r["disabled"] and not r["covered"]:
+            return r
+        if time.monotonic() >= deadline:
+            if r["disabled"]:
+                raise RuntimeError(f"not-actionable: {ref} {r['name']!r} is disabled. Nothing was clicked.")
+            return r
+        last = r["box"]
+        time.sleep(0.08)
+
+
+_CONFIRM = {"off": set(), "payments": {"payment"}, "destructive": {"payment", "destructive"},
+            "all": {"payment", "destructive", "submit"}}
+
+
+def _approve(r, ref):
+    """PD_CONFIRM (default "payments"): ask the person before a click that pays, deletes or submits."""
+    mode = os.environ.get("PD_CONFIRM", "payments").strip().lower()
+    if r.get("risk") not in _CONFIRM.get(mode, _CONFIRM["payments"]):
+        return False
+    answer = ask_human(f"Approve: click {r['name']!r} ({r['risk']}) on {r.get('host') or 'this page'}?", kind="approve",
+                       activate=False)
+    if answer["answer"] != "approve":
+        raise RuntimeError(f"denied-by-person: the person did not approve clicking {ref} {r['name']!r}"
+                           + (f" ({answer['note']})" if answer.get("note") else "") + ". Nothing was clicked.")
+    return True
+
+
+def observe(timeout=2.5):
+    """Let the page react to the last action (DOM quiet, or a navigation loaded), then return what
+    changed: snapshot(diff=True). After a navigation that is the whole new page."""
+    try:
+        _runtime_evaluate(_SETTLE_JS.replace("2500", str(int(timeout * 1000))), await_promise=True)
+    except RuntimeError:
+        pass  # the document went away: a navigation started
+    wait_for_load(timeout=15)
+    return snapshot(diff=True)
+
+
+def click(ref, button="left", clicks=1, observe=True, timeout=5.0):
+    """Click element `ref` from snapshot(), the way a person would: wait until it is visible, enabled,
+    still and not covered (up to `timeout` s), scroll it into view, then a real mouse click at its center.
+    Returns what changed on the page (observe=False: nothing). Clicks that pay need the person's
+    approval (PD_CONFIRM, see ask_human)."""
+    r = _point(ref, timeout)
+    if _approve(r, ref):  # the person took time to answer: the page may have moved, so measure again
+        again = _point(ref, timeout)
+        if (again["name"], again["risk"]) != (r["name"], r["risk"]):
+            raise RuntimeError(f"changed-after-approval: {ref} is now {again['name']!r}, not the {r['name']!r} the person "
+                               "approved. Nothing was clicked. snapshot() and ask again.")
+        r = again
+    note = f"(click {ref}: covered by {r['covered']}; the click may have hit that instead)\n" if r.get("covered") else ""
+    if r.get("session"):
+        for kind in ("mousePressed", "mouseReleased"):
+            cdp("Input.dispatchMouseEvent", session_id=r["session"], type=kind, x=r["x"], y=r["y"], button=button,
+                clickCount=clicks)
+    else:
+        click_at_xy(r["x"], r["y"], button=button, clicks=clicks)
+    if not observe:
+        if note:
+            print(note.strip())
+        return None
+    return note + globals()["observe"]()
 
 
 def fill(ref, text):
     """Replace the value of input/textarea/contenteditable `ref` with `text` (select all + one insertText,
     which frameworks see as real input). Returns the value the page kept."""
+    if ":" in ref:  # a cross-site iframe: a real click gives its frame the focus keystrokes go to
+        click(ref, observe=False)
     _ref(ref, "focus")
     if text:
         cdp("Input.insertText", text=text)
     else:
         press_key("Delete")
-    return _ref(ref, "value")["value"]
+    return _ref(ref, "value")[0]["value"]
 
 
 def select(ref, option):
     """Choose `option` (its visible text or value) in <select> `ref`. Returns the chosen option's text."""
-    return _ref(ref, "select", option)["value"]
+    return _ref(ref, "select", option)[0]["value"]
+
+
+# --- reading: the page's content and data, not just its controls ---
+_READ_JS = r"""((limit) => {
+const root = document.querySelector("main, [role=main], article") || document.body;
+const SKIP = new Set(["SCRIPT","STYLE","NOSCRIPT","SVG","NAV","FOOTER","ASIDE","FORM","BUTTON","IFRAME","TEMPLATE","SELECT","CANVAS"]);
+const shown = e => !e.checkVisibility || e.checkVisibility({checkVisibilityCSS: true});
+const sp = s => s.replace(/\s+/g, " ");
+const inline = n => {
+  if (n.nodeType === 3) return sp(n.textContent);
+  if (n.nodeType !== 1 || SKIP.has(n.tagName) || !shown(n)) return "";
+  const inner = [...n.childNodes].map(inline).join("");
+  if (n.tagName === "A" && n.href && !n.href.startsWith("javascript:") && inner.trim()) return "[" + inner.trim() + "](" + n.href + ")";
+  if (n.tagName === "CODE" && n.parentElement.tagName !== "PRE") return "`" + inner + "`";
+  if (n.tagName === "BR") return "\n";
+  if (n.tagName === "IMG" && n.alt) return "[image: " + n.alt + "]";
+  return inner;
+};
+const out = [];
+let size = 0, cut = false;
+const add = s => { s = s.replace(/[ \t]+\n/g, "\n").replace(/^\n+|\s+$/g, ""); if (!s.trim()) return; if (size > limit) { cut = true; return; } out.push(s); size += s.length; };
+const items = (e, depth) => [...e.children].filter(li => li.tagName === "LI" && shown(li)).flatMap((li, i) => {
+  const nested = [...li.children].filter(c => c.tagName === "UL" || c.tagName === "OL");
+  const text = [...li.childNodes].filter(c => !nested.includes(c)).map(inline).join("").trim();
+  return ["  ".repeat(depth) + (e.tagName === "OL" ? (i + 1) + ". " : "- ") + text, ...nested.flatMap(c => items(c, depth + 1))];
+});
+const BLOCK = /^(P|H[1-6]|LI|PRE|TABLE|BLOCKQUOTE|DT|DD|FIGCAPTION|UL|OL|DL)$/;
+const block = (e, depth) => {
+  if (cut || SKIP.has(e.tagName) || !shown(e)) return;
+  const t = e.tagName;
+  if (/^H[1-6]$/.test(t)) return add("#".repeat(+t[1]) + " " + inline(e).trim());
+  if (t === "P" || t === "DT" || t === "DD" || t === "FIGCAPTION") return add(inline(e));
+  if (t === "BLOCKQUOTE") return add("> " + inline(e).trim());
+  if (t === "PRE") return add("```\n" + e.innerText.trimEnd() + "\n```");
+  if (t === "UL" || t === "OL") return add(items(e, depth).join("\n"));
+  if (t === "TABLE") {
+    const rows = [...e.rows].slice(0, 60).map(r => [...r.cells].map(c => sp(c.innerText).trim().replace(/\|/g, "\\|")));
+    if (!rows.length) return;
+    const w = Math.max(...rows.map(r => r.length));
+    const line = r => "| " + [...r, ...Array(w - r.length).fill("")].join(" | ") + " |";
+    return add([line(rows[0]), "|" + " --- |".repeat(w), ...rows.slice(1).map(line)].join("\n") + (e.rows.length > 60 ? "\n… " + (e.rows.length - 60) + " more rows: table()" : ""));
+  }
+  // A container: its block children in order, and any loose text between them as a paragraph.
+  let loose = "";
+  for (const c of e.childNodes) {
+    if (c.nodeType === 1 && (BLOCK.test(c.tagName) || c.querySelector && c.querySelector("p,h1,h2,h3,h4,h5,h6,li,pre,table,blockquote"))) {
+      add(loose); loose = ""; block(c, depth);
+    } else loose += inline(c);
+  }
+  add(loose);
+};
+block(root, 0);
+const title = document.title ? "# " + document.title + "\n" + location.href + "\n\n" : "";
+return title + out.join("\n\n") + (cut ? "\n\n… (truncated: read(limit=" + limit * 2 + "))" : "");
+})"""
+
+
+def read(limit=20000):
+    """The page's main content as markdown: headings, paragraphs, lists, links, code and tables,
+    without navigation, footers or controls. For reading and extraction; snapshot() is for acting."""
+    return _runtime_evaluate(f"{_READ_JS}({int(limit)})", retry=True)
+
+
+def table(which=0):
+    """Rows of a table as lists of cell texts: `which` is its index on the page or a CSS selector."""
+    find = f"document.querySelectorAll('table')[{int(which)}]" if isinstance(which, int) else f"document.querySelector({json.dumps(which)})"
+    rows = _runtime_evaluate(f"(()=>{{const t={find};return t?[...t.rows].map(r=>[...r.cells].map(c=>c.innerText.trim())):null}})()",
+                             retry=True)
+    if rows is None:
+        raise RuntimeError(f"no table {which!r} on this page")
+    return rows
+
+
+def responses(match="", body=True, limit=5):
+    """The newest fetch/XHR/document responses of this script's tab whose url contains `match`:
+    [{url, status, type, mime, body}]. JSON bodies are parsed: read the data the page itself loaded
+    instead of scraping it from the screen."""
+    hits = _send({"meta": "responses", "match": match, "limit": limit})["responses"]
+    for r in hits:
+        r.pop("at", None)
+        rid = r.pop("id")
+        if not body:
+            continue
+        try:
+            b = cdp("Network.getResponseBody", requestId=rid)
+        except RuntimeError:
+            r["body"] = None  # Chrome no longer holds it (navigated away, or evicted)
+            continue
+        raw = base64.b64decode(b["body"]) if b.get("base64Encoded") else b.get("body", "")
+        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+        if "json" in (r.get("mime") or ""):
+            try:
+                r["body"] = json.loads(text)
+                continue
+            except ValueError:
+                pass
+        r["body"] = text if len(text) <= 20000 else text[:20000] + "…"
+    return hits
+
+
+# --- the person ---
+def ask_human(message, timeout=100, kind="ask", activate=True):
+    """Hand the tab to the person and wait: a login, MFA, a CAPTCHA, a choice only they can make.
+    They get a desktop notification and answer in `paddock watch` (or `paddock answer t3 done`).
+    Returns {"answer": "done"|"approve"|"deny", "note": ...}. Raises still-waiting after `timeout` s
+    (keep it under your shell tool's limit); call it again with the same message to keep waiting."""
+    r = _send({"meta": "ask", "message": message, "kind": kind, "activate": activate})
+    tab, ask_id = r["tab"], r["ask"]
+    from .watch import watch_url
+    where = watch_url(NAME) or "`paddock watch`"
+    print(f"waiting for the person on {tab}: {message} (they answer in {where} or with `paddock answer {tab} done`)",
+          file=sys.stderr)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        ask = _send({"meta": "ask_status"}).get("ask") or {}
+        if ask.get("id") != ask_id:
+            raise RuntimeError(f"question-replaced: another question replaced yours on {tab}. Ask again if you still need it.")
+        if ask.get("answer"):
+            return {"answer": ask["answer"], "note": ask.get("note", "")}
+        time.sleep(1)
+    raise RuntimeError(f"still-waiting: the person has not answered on {tab} yet. Call ask_human(...) again with the "
+                       "same message to keep waiting, or tell the user what you need.")
+
+
+def journal(tab=None, limit=20):
+    """Recent actions on a tab (default: this script's), or across all tabs with tab="all"."""
+    req = {"meta": "journal", "limit": limit}
+    if tab != "all":
+        req["tab"] = _tab_handle(tab) or _TAB.get()
+    else:
+        req["tab"] = None
+    return _send(req)["journal"]
 
 
 # --- tabs ---
@@ -595,10 +861,23 @@ def list_tabs(include_chrome=True):
         out.append(t)
     return out
 
-def release_tabs(*tabs):
+def release_tabs(*tabs, task=None):
     """Call when the task is finished and nothing is pending: the unmarked tabs agents opened
-    close, the others are given back and stay open. Default: this script's tab."""
-    return _send({"meta": "release_tabs", "tabs": [_tab_handle(t) for t in tabs]})["released"]
+    close, the others are given back and stay open. Default: this script's tab; task="x": every tab of task x."""
+    req = {"meta": "release_tabs", "tabs": [_tab_handle(t) for t in tabs]}
+    if task:
+        req["task"] = task
+    return _send(req)["released"]
+
+
+def contexts():
+    """Named browser contexts agents opened with new_tab(url, context="name")."""
+    return _send({"meta": "contexts"})["contexts"]
+
+
+def close_context(name):
+    """Close a named context and every tab in it; its cookies and logins are gone."""
+    return _send({"meta": "close_context", "context": name})["closed"]
 
 def list_browsers():
     """Running browsers, one per daemon name: [{name, kind, endpoint, current}]."""
@@ -653,15 +932,21 @@ def use_tab(tab, activate=False):
 
 switch_tab = use_tab  # browser-harness name
 
-def new_tab(url="about:blank"):
+def new_tab(url="about:blank", context=None, task=None):
     """Open a background tab and make it this script's tab. Returns its handle ("t3"):
-    later calls continue in it with use_tab("t3") or `paddock t3 <<'PY'`."""
+    later calls continue in it with use_tab("t3") or `paddock t3 <<'PY'`.
+    context="fresh": a tab with none of the person's logins (gone when it closes); context="name": a
+    separate profile reused by name, e.g. a second account. task: tag for release_tabs(task=...)."""
     # Always create blank, then goto: passing url to createTarget races with
     # attach, so the brief about:blank is "complete" by the time the caller
     # polls and wait_for_load() returns before navigation actually starts.
-    req = {"meta": "new_tab", "reuse": url != "about:blank"}
+    req = {"meta": "new_tab", "reuse": url != "about:blank" and not context}
     if _LABEL:
         req["label"] = _LABEL
+    if context:
+        req["context"] = context
+    if task or os.environ.get("PD_TASK"):
+        req["task"] = task or os.environ["PD_TASK"]
     h = _send(req)["tab"]
     _TAB.set(h)
     if url != "about:blank":

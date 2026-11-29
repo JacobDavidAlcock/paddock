@@ -73,16 +73,19 @@ def browser(request):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PD_", "BH_", "BU_", "CLAUDE_CODE"))}
     env.update({"PD_NAME": f"test-{uuid.uuid4().hex[:8]}", "PD_HOME": home, "PD_CDP_WS": f"ws://127.0.0.1:{port}{path}"})
 
-    def run(code, tab=None, check=True):
-        argv = [sys.executable, "-m", "paddock.run"] + ([tab] if tab else [])
-        out = subprocess.run(argv, input=code.replace("BASE", site.base), env=env, capture_output=True, text=True, timeout=60)
+    def run(code, tab=None, check=True, module="paddock.run", cwd=None):
+        argv = [sys.executable, "-m", module] + ([tab] if tab else [])
+        out = subprocess.run(argv, input=code.replace("BASE", site.base), env=env, capture_output=True, text=True,
+                             timeout=60, cwd=cwd)
         if check:
             assert out.returncode == 0, out.stderr
         return out if not check else out.stdout
 
     run.json = lambda code, tab=None: json.loads(run(code, tab).strip().splitlines()[-1])
+    run.env = env
     yield run, site
-    subprocess.run([sys.executable, "-c", "from paddock.admin import restart_daemon; restart_daemon()"], env=env, timeout=30)
+    subprocess.run([sys.executable, "-c", "from paddock import zygote; zygote.stop()\nfrom paddock.admin import restart_daemon; restart_daemon()"],
+                   env=env, timeout=30)
     chrome.kill()
     site.server.shutdown()
     shutil.rmtree(home, ignore_errors=True)

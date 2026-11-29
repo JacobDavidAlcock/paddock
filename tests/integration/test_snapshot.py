@@ -50,7 +50,7 @@ def test_snapshot_lists_interactive_elements_compactly(browser):
     assert len(snap) < 600, snap  # compact: the whole form in a few hundred characters
 
 
-def test_refs_click_fill_select_and_diff(browser):
+def test_refs_click_fill_select_and_act_then_observe(browser):
     run, _ = browser
     tab = run("print(new_tab('BASE/form')); wait_for_load()").split()[-1]
     snap = run("print(snapshot())", tab)
@@ -58,15 +58,17 @@ def test_refs_click_fill_select_and_diff(browser):
     out = run.json(f"""
 import json
 kept = fill({email!r}, "me@example.com")
-click({go!r})
+seen = click({go!r})  # waits until clickable, clicks, returns what changed
 chosen = select({country!r}, "United States")
-click({keep!r})
+seen2 = click({keep!r})
 print(json.dumps({{"kept": kept, "out": js("document.getElementById('out').textContent"), "chosen": chosen,
-                  "country": js("document.getElementById('country').value"), "keep": js("document.getElementById('keep').checked")}}))
+                  "country": js("document.getElementById('country').value"), "keep": js("document.getElementById('keep').checked"),
+                  "seen": seen, "seen2": seen2}}))
 """, tab)
-    assert out == {"kept": "me@example.com", "out": "me@example.com", "chosen": "United States", "country": "us", "keep": True}
-    diff = run("print(snapshot(diff=True))", tab)
-    assert f'+ [{email}] textbox "Email" = "me@example.com"' in diff and f"+ [{keep}] checkbox" in diff
+    assert (out["kept"], out["out"], out["chosen"], out["country"], out["keep"]) == \
+        ("me@example.com", "me@example.com", "United States", "us", True)
+    assert f'+ [{email}] textbox "Email" = "me@example.com"' in out["seen"]
+    assert f"+ [{keep}] checkbox" in out["seen2"] and "(checked)" in out["seen2"]
 
 
 def test_a_ref_from_an_old_page_is_ref_stale(browser):
