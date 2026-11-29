@@ -46,14 +46,14 @@ def test_scripts_run_in_the_warm_interpreter_like_a_cold_start(browser, tmp_path
     assert no_tab.returncode == 1 and "no-tab" in no_tab.stderr
     (tmp_path / "data.txt").write_text("from cwd")
     assert fast("print(open('data.txt').read())", tab, cwd=tmp_path).strip() == "from cwd"
-    t0 = time.monotonic()
-    for _ in range(5):
-        fast("print(1)", tab)
-    warm = (time.monotonic() - t0) / 5
-    t0 = time.monotonic()
-    for _ in range(5):
-        run("print(1)", tab)
-    cold = (time.monotonic() - t0) / 5
+    def fastest(call):  # the quickest of a few: one slow call on a busy machine must not decide it
+        times = []
+        for _ in range(5):
+            t0 = time.monotonic()
+            call("print(1)", tab)
+            times.append(time.monotonic() - t0)
+        return min(times)
+    warm, cold = fastest(fast), fastest(run)
     assert warm < cold, (warm, cold)
 
 

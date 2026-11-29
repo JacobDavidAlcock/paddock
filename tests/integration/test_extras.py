@@ -72,7 +72,9 @@ def chrome_with_extension(tmp_path):
                            env=env, capture_output=True, encoding="utf-8", timeout=60)
     assert setup.returncode == 0, setup.stderr
     ext = home / "extension"
-    chrome = subprocess.Popen([chrome_binary(), "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-port=0",
+    # Branded Chrome 137+ ignores --load-extension; Chrome for Testing or Chromium still load it.
+    binary = os.environ.get("PD_TEST_EXTENSION_CHROME") or chrome_binary()
+    chrome = subprocess.Popen([binary, "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-port=0",
                                "--no-first-run", f"--load-extension={ext}", f"--disable-extensions-except={ext}", "about:blank"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     active = profile / "DevToolsActivePort"
@@ -96,7 +98,8 @@ def test_the_extension_groups_agent_tabs_and_shows_questions(chrome_with_extensi
     tab = run("print(new_tab('BASE/app')); wait_for_load(); name_session('shopper')").stdout.split()[1]
     loaded = run("print(any('ljccgmapcdldiehdgcjgdknkcipffafa' in t['url'] for t in cdp('Target.getTargets')['targetInfos']))", tab)
     if loaded.stdout.strip() != "True":
-        pytest.skip("this Chrome ignores --load-extension (branded Chrome 137+): use Chromium or Chrome for Testing")
+        pytest.skip("this Chrome ignores --load-extension (branded Chrome 137+): set PD_TEST_EXTENSION_CHROME to "
+                    "Chrome for Testing or Chromium")
     run("ask_human('Approve the basket?', timeout=1, activate=False)", tab)
     worker = """
 import json, time

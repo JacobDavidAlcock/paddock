@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}${{ matrix.browser && '' || ' (unit)' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.12", browser: true}
+          - {os: windows-latest, python: "3.12", browser: true}
+          - {os: ubuntu-latest, python: "3.11", browser: false}  # the oldest Python paddock supports
+    env:
+      PD_NOTIFY: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Chrome for the tests (Linux)
+        if: matrix.browser && runner.os == 'Linux'
+        # The runner's Chrome; Ubuntu 24.04 blocks its sandbox for unprivileged users, and these are throwaway
+        # profiles on local test pages, so the tests run it with --no-sandbox. Branded Chrome ignores
+        # --load-extension, so the extension test gets Chrome for Testing.
+        run: |
+          printf '#!/bin/sh\nexec /usr/bin/google-chrome --no-sandbox "$@"\n' > "$RUNNER_TEMP/chrome"
+          chmod +x "$RUNNER_TEMP/chrome"
+          echo "PD_TEST_CHROME=$RUNNER_TEMP/chrome" >> "$GITHUB_ENV"
+          cft=$(npx -y @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/cft" | tail -1 | cut -d' ' -f2-)
+          printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$cft" > "$RUNNER_TEMP/cft-chrome"
+          chmod +x "$RUNNER_TEMP/cft-chrome"
+          echo "PD_TEST_EXTENSION_CHROME=$RUNNER_TEMP/cft-chrome" >> "$GITHUB_ENV"
+      - name: Chrome for the tests (Windows)
+        if: matrix.browser && runner.os == 'Windows'
+        run: echo "PD_TEST_CHROME=C:\Program Files\Google\Chrome\Application\chrome.exe" >> "$GITHUB_ENV"
+      - name: Unit tests
+        run: uv run --python ${{ matrix.python }} --with pytest --with mcp==2.1.1 python -m pytest tests/unit -q
+      - name: Live browser tests
+        if: matrix.browser
+        run: uv run --python ${{ matrix.python }} --with pytest --with mcp==2.1.1 python -m pytest tests/integration -q -rs
+      - name: 8 agents in parallel must never collide
+        if: matrix.browser
+        run: uv run --python ${{ matrix.python }} python bench/parallel.py --agents 8 --rounds 5 --identity subagent --max-errors 0
