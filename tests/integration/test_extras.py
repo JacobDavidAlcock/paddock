@@ -30,7 +30,7 @@ def test_agent_tabs_are_replayable_and_the_page_never_sees_the_recorder(browser,
     run("click(next(l.split(']')[0][1:] for l in snapshot().splitlines() if 'button' in l), observe=False)", tab)
     time.sleep(3)
     out = subprocess.run([sys.executable, "-m", "paddock.run", "replay", tab, "-o", str(tmp_path / "r.html")], env=run.env,
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, encoding="utf-8", timeout=60)
     assert out.returncode == 0, out.stderr
     page = (tmp_path / "r.html").read_text()
     events = json.loads(page.split("const events = ")[1].split(";\nnew rrwebPlayer")[0].replace("<\\/", "</"))
@@ -50,7 +50,7 @@ def test_developer_tools(browser, tmp_path):
     assert [r["url"].rsplit("/", 1)[-1] for r in failed] == ["missing.json"]
     p = run.json("import json; print(json.dumps(perf()))", tab)
     assert p["ttfb_ms"] is not None and p["load_ms"] > 0 and p["dom_nodes"] > 5 and p["requests"] >= 2
-    trace = run(f"print(perf_trace('{tmp_path}/t.json', seconds=1))", tab).strip()
+    trace = run(f"print(perf_trace({str(tmp_path / 't.json')!r}, seconds=1))", tab).strip()
     assert "traceEvents" in Path(trace).read_text()[:2000] or json.loads(Path(trace).read_text())
     run("console_log(start=True); goto_url('BASE/app'); wait_for_load(); wait(0.3); "
         "click(next(l.split(']')[0][1:] for l in snapshot().splitlines() if 'button' in l), observe=False); wait(0.3)", tab)
@@ -67,7 +67,7 @@ def chrome_with_extension(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PD_", "CLAUDE_CODE"))}
     env.update({"PD_HOME": str(home), "PD_NAME": f"ext{uuid.uuid4().hex[:6]}", "PD_NOTIFY": "0"})
     setup = subprocess.run([sys.executable, "-m", "paddock.run", "setup", "extension", "--browser-dir", str(profile)],
-                           env=env, capture_output=True, text=True, timeout=60)
+                           env=env, capture_output=True, encoding="utf-8", timeout=60)
     assert setup.returncode == 0, setup.stderr
     ext = home / "extension"
     chrome = subprocess.Popen([chrome_binary(), "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-port=0",
@@ -90,8 +90,11 @@ def test_the_extension_groups_agent_tabs_and_shows_questions(chrome_with_extensi
     env, site, setup_out = chrome_with_extension
     assert "Load unpacked" in setup_out
     run = lambda code, *a: subprocess.run([sys.executable, "-m", "paddock.run", *a], input=code.replace("BASE", site.base),
-                                          env=env, capture_output=True, text=True, timeout=60)
+                                          env=env, capture_output=True, encoding="utf-8", timeout=60)
     tab = run("print(new_tab('BASE/app')); wait_for_load(); name_session('shopper')").stdout.split()[1]
+    loaded = run("print(any('ljccgmapcdldiehdgcjgdknkcipffafa' in t['url'] for t in cdp('Target.getTargets')['targetInfos']))", tab)
+    if loaded.stdout.strip() != "True":
+        pytest.skip("this Chrome ignores --load-extension (branded Chrome 137+): use Chromium or Chrome for Testing")
     run("ask_human('Approve the basket?', timeout=1, activate=False)", tab)
     worker = """
 import json, time

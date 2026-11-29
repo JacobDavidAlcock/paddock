@@ -172,3 +172,11 @@ def test_named_daemon_keeps_its_name_when_it_is_alive_or_remote(monkeypatch):
     monkeypatch.setenv("PD_NAMED_LOCAL_DAEMON", "1")
     assert run_mod._alias_named_local_daemon_to_owner() is False
     assert os.environ["PD_NAME"] == "r7k2"
+
+
+def test_every_module_compiles():
+    """Some modules are only imported by one subcommand (checks.py by check-throttle): a syntax error there
+    would pass every other unit test."""
+    import pathlib
+    for f in pathlib.Path(run.__file__).parent.glob("*.py"):
+        compile(f.read_text(encoding="utf-8"), str(f), "exec")

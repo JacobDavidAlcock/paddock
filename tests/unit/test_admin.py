@@ -50,7 +50,7 @@ def test_cleanup_unattached_browser_launch_stops_posix_process_group(monkeypatch
     killed = []
     monkeypatch.setattr(admin.ipc, "IS_WINDOWS", False)
     monkeypatch.setattr("paddock.daemon._devtools_port_live", lambda _profile: False)
-    monkeypatch.setattr(admin.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
+    monkeypatch.setattr(admin.os, "killpg", lambda pid, sig: killed.append((pid, sig)), raising=False)
 
     admin._cleanup_unattached_browser_launch((process, Path("/profile")))
 
@@ -60,7 +60,7 @@ def test_cleanup_unattached_browser_launch_stops_posix_process_group(monkeypatch
 def test_cleanup_unattached_browser_launch_keeps_cdp_browser(monkeypatch):
     process = FakeProcess()
     monkeypatch.setattr("paddock.daemon._devtools_port_live", lambda _profile: True)
-    monkeypatch.setattr(admin.os, "killpg", lambda _pid, _sig: pytest.fail("must keep the attached browser"))
+    monkeypatch.setattr(admin.os, "killpg", lambda _pid, _sig: pytest.fail("must keep the attached browser"), raising=False)
 
     admin._cleanup_unattached_browser_launch((process, Path("/profile")))
 
@@ -93,7 +93,7 @@ def test_explicit_chrome_path_retains_matching_profile_on_linux(monkeypatch, tmp
     monkeypatch.setattr("subprocess.Popen", lambda *_args, **_kwargs: process)
     killed = []
     monkeypatch.setattr(admin.ipc, "IS_WINDOWS", False)
-    monkeypatch.setattr(admin.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
+    monkeypatch.setattr(admin.os, "killpg", lambda pid, sig: killed.append((pid, sig)), raising=False)
 
     launch = admin._launch_browser()
     assert launch == (process, profile)
@@ -117,7 +117,7 @@ def test_explicit_chrome_path_remains_unowned_without_platform_cleanup(monkeypat
     monkeypatch.setattr("paddock.daemon.remote_debugging_toggle_profiles", lambda: [profile])
     monkeypatch.setattr("platform.system", lambda: system)
     monkeypatch.setattr("subprocess.Popen", lambda *_args, **_kwargs: process)
-    monkeypatch.setattr(admin.os, "killpg", lambda *_args: pytest.fail("must not terminate an unowned browser"))
+    monkeypatch.setattr(admin.os, "killpg", lambda *_args: pytest.fail("must not terminate an unowned browser"), raising=False)
 
     launch = admin._launch_browser()
     assert launch == (process, None)
@@ -446,6 +446,7 @@ def test_is_snap_browser(path, expected):
     assert admin._is_snap_browser(path) == expected
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="snap is Linux-only")
 def test_doctor_probe_preserves_snap_bin_env_symlink(monkeypatch, tmp_path):
     target = tmp_path / "usr" / "bin" / "snap"
     target.parent.mkdir(parents=True)
@@ -465,6 +466,7 @@ def test_doctor_probe_preserves_snap_bin_env_symlink(monkeypatch, tmp_path):
     assert admin._is_snap_browser(path)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="snap is Linux-only")
 def test_doctor_probe_preserves_snap_bin_path_symlink(monkeypatch, tmp_path):
     target = tmp_path / "usr" / "bin" / "snap"
     target.parent.mkdir(parents=True)
@@ -1212,6 +1214,7 @@ def test_spawn_lock_does_not_expire_while_owner_is_alive(tmp_path, monkeypatch):
             assert second.fd is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows locks are mandatory: no second handle writes the locked file")
 def test_spawn_lock_owner_cannot_unlink_successor(tmp_path, monkeypatch):
     from paddock import admin as admin_mod
 
@@ -1382,7 +1385,7 @@ def test_preenable_respects_opt_out_and_existing_toggle(monkeypatch, tmp_path):
     monkeypatch.delenv("PD_PRESET_INSPECT_TOGGLE")
     (profile / "Local State").chmod(0o600)
     assert admin._preenable_remote_debugging(profile) is True
-    assert (profile / "Local State").stat().st_mode & 0o777 == 0o600
+    assert sys.platform == "win32" or (profile / "Local State").stat().st_mode & 0o777 == 0o600
     assert admin._preenable_remote_debugging(profile) is False
     # an explicit false is the person's choice: left alone
     (profile / "Local State").write_text('{"devtools": {"remote_debugging": {"user-enabled": false}}}')

@@ -21,6 +21,7 @@ def _runtime_in_tmp(tmp_path, monkeypatch):
     """Tests must never write or sweep the real runtime dir."""
     from paddock import _ipc, daemon
     monkeypatch.setattr(daemon, "STATE", tmp_path / "owners.json")
+    monkeypatch.setattr(daemon, "LOG", str(tmp_path / "daemon.log"))  # not the real daemon's log
     monkeypatch.setattr(_ipc, "_RUNTIME", tmp_path)
     # Daemons the tests spawn (integration tests) read the dir from the env: without it they listen in the real
     # runtime dir while this process pings tmp_path, so ensure_daemon() never sees them come up.

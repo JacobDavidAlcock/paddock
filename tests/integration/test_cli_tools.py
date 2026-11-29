@@ -14,7 +14,7 @@ PAGES = {"/page": "<!doctype html><title>Page</title><button onclick=\"document.
 
 def _cli(run, *args, stdin="", env=None):
     return subprocess.run([sys.executable, "-m", "paddock.run", *args], input=stdin, env={**run.env, **(env or {})},
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, encoding="utf-8", timeout=60)
 
 
 def test_dashboard_shows_agents_and_lets_the_person_step_in(browser):
@@ -22,7 +22,7 @@ def test_dashboard_shows_agents_and_lets_the_person_step_in(browser):
     tab = run("print(new_tab('BASE/page')); wait_for_load(); name_session('shopper')").split()[-1]
     run("print(snapshot())", tab)
     server = subprocess.Popen([sys.executable, "-m", "paddock.run", "watch", "--no-open", "--port", "0"], env=run.env,
-                              stdout=subprocess.PIPE, text=True)
+                              stdout=subprocess.PIPE, encoding="utf-8")
     try:
         url = server.stdout.readline().split(": ", 1)[1].strip()
         base, token = url.split("/?t=")
@@ -64,7 +64,7 @@ def test_log_lists_actions_and_the_session_hook_tidies_tabs(browser):
     run, _ = browser
     env = {"CLAUDE_CODE_SESSION_ID": "session-for-hook"}
     out = subprocess.run([sys.executable, "-m", "paddock.run"], input="print(new_tab('about:blank'))",
-                         env={**run.env, **env}, capture_output=True, text=True, timeout=60).stdout
+                         env={**run.env, **env}, capture_output=True, encoding="utf-8", timeout=60).stdout
     tab = out.split()[-1]
     log = _cli(run, "log", tab).stdout
     assert f"{tab}" in log and "new_tab" in log

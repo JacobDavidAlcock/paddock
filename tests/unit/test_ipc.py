@@ -1,4 +1,6 @@
-import os, shutil, socket, tempfile, time
+import os, shutil, socket, sys, tempfile, time
+
+import pytest
 
 from paddock import _ipc as ipc
 
@@ -10,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix sockets: Windows uses loopback TCP")
 def test_sweep_removes_only_old_sockets_nobody_listens_on(monkeypatch):
     runtime = tempfile.mkdtemp(prefix="bh", dir="/tmp")  # AF_UNIX paths must stay short
     monkeypatch.setattr(ipc, "_RUNTIME", ipc.Path(runtime))

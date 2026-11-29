@@ -104,18 +104,18 @@ r = lambda w: next(l.split(']')[0][1:] for l in s.splitlines() if w in l)
 fill(r('Amount'), '12.50'); fill(r('Description'), 'Taxi'); select(r('combobox'), 'Travel'); click(r('Save expense'))
 """, tab, cwd=repo)
     saved = subprocess.run([sys.executable, "-m", "paddock.run", "save", tab, "expense"], env=run.env, cwd=repo,
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, encoding="utf-8", timeout=60)
     assert saved.returncode == 0, saved.stderr
     text = (repo / ".paddock" / "workflows" / "expense.py").read_text()
     assert 'p = params(amount="12.50", description="Taxi")' in text and "step.select('combobox', 'Category Food Travel'" not in text
     assert "step.click('button', 'Save expense')" in text
     SEEN.clear()
     replay = subprocess.run([sys.executable, "-m", "paddock.run", "run", "expense", "amount=99", "description=Hotel"],
-                            env=run.env, cwd=repo, capture_output=True, text=True, timeout=120)
+                            env=run.env, cwd=repo, capture_output=True, encoding="utf-8", timeout=120)
     assert replay.returncode == 0, replay.stderr
     assert SEEN["/api/expense"] == {"amount": "99", "desc": "Hotel", "cat": "Travel"}
     listed = subprocess.run([sys.executable, "-m", "paddock.run", "workflows"], env=run.env, cwd=repo,
-                            capture_output=True, text=True, timeout=60).stdout
+                            capture_output=True, encoding="utf-8", timeout=60).stdout
     assert "expense" in listed and "amount='12.50'" in listed
 
 
@@ -127,7 +127,7 @@ def test_a_broken_step_stops_and_hands_the_tab_over(tmp_path, browser):
     (wf / "broken.py").write_text("from paddock.workflow import params, step\np = params()\n"
                                   "step.goto('BASE/expense')\nstep.click('button', 'No such button')\n".replace("BASE", site.base))
     out = subprocess.run([sys.executable, "-m", "paddock.run", "run", "broken"], env=run.env, cwd=repo,
-                         capture_output=True, text=True, timeout=120)
+                         capture_output=True, encoding="utf-8", timeout=120)
     assert out.returncode == 1 and "workflow-step-failed: broken step 2" in out.stderr and "paddock save" in out.stderr
     assert "✓  1  go to" in out.stdout
 
@@ -137,7 +137,7 @@ def test_recording_the_persons_steps(tmp_path, browser):
     _site_hooks(site)
     repo = _repo(tmp_path, site)
     rec = subprocess.Popen([sys.executable, "-m", "paddock.run", "record", "byhand", site.base + "/expense"], env=run.env,
-                           cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                           cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
     line = ""
     while "recording in tab" not in line:
         line = rec.stdout.readline()
@@ -159,7 +159,7 @@ wait(0.5); at('#save'); wait(1.0)
     assert 'amount="7"' in text and 'description="Lunch"' in text and "step.click('button', 'Save expense')" in text
     SEEN.clear()
     replay = subprocess.run([sys.executable, "-m", "paddock.run", "run", "byhand", "amount=8"], env=run.env, cwd=repo,
-                            capture_output=True, text=True, timeout=120)
+                            capture_output=True, encoding="utf-8", timeout=120)
     assert replay.returncode == 0, replay.stderr + replay.stdout
     assert SEEN["/api/expense"]["amount"] == "8" and SEEN["/api/expense"]["desc"] == "Lunch"
 
@@ -176,7 +176,7 @@ def test_named_tabs_scoped_snapshots_and_annotated_screenshots(tmp_path, browser
     assert "Top" in on_screen and "Far link" not in on_screen
     # In headless Chrome a background tab's screenshot can stall once another tab was brought to the front (the
     # recording test does); this test is about the annotation, so it brings its own tab forward first.
-    shot = run(f"activate_tab(); print(capture_screenshot('{tmp_path}/a.png', annotate=True))", "@reading").strip().splitlines()[-1]
+    shot = run(f"activate_tab(); print(capture_screenshot({str(tmp_path / 'a.png')!r}, annotate=True))", "@reading").strip().splitlines()[-1]
     from PIL import Image
     img = Image.open(shot).convert("RGB")
     assert any(img.getpixel((x, y)) == (236, 72, 153) for x in range(0, img.width, 2) for y in range(0, 120, 2))

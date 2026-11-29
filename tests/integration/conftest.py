@@ -75,7 +75,7 @@ def browser(request):
 
     def run(code, tab=None, check=True, module="paddock.run", cwd=None):
         argv = [sys.executable, "-m", module] + ([tab] if tab else [])
-        out = subprocess.run(argv, input=code.replace("BASE", site.base), env=env, capture_output=True, text=True,
+        out = subprocess.run(argv, input=code.replace("BASE", site.base), env=env, capture_output=True, encoding="utf-8",
                              timeout=60, cwd=cwd)
         if check:
             assert out.returncode == 0, out.stderr

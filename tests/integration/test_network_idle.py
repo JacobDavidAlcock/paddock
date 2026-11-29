@@ -84,7 +84,7 @@ def harness():
 
     def run(code, tab=None):
         argv = [sys.executable, "-m", "paddock.run"] + ([tab] if tab else [])
-        out = subprocess.run(argv, input=code.replace("BASE", base), env=env, capture_output=True, text=True, timeout=60)
+        out = subprocess.run(argv, input=code.replace("BASE", base), env=env, capture_output=True, encoding="utf-8", timeout=60)
         assert out.returncode == 0, out.stderr
         return out.stdout.splitlines()[-1]
 

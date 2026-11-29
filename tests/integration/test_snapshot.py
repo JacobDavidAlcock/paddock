@@ -84,7 +84,8 @@ def test_the_page_sees_no_harness(browser):
     run, _ = browser
     tab = run("print(new_tab('BASE/form')); wait_for_load()").split()[-1]
     snap = run("print(snapshot()); print(page_info())", tab)
-    run(f"fill({_ref(snap, 'textbox \"Email\"')!r}, 'x'); js('window.mine = 1'); wait(0.3)", tab)
+    email = _ref(snap, 'textbox "Email"')
+    run(f"fill({email!r}, 'x'); js('window.mine = 1'); wait(0.3)", tab)
     seen = run.json("""
 import json
 print(json.dumps({"cdp": js("window.cdpSeen", world="page"), "titles": js("window.titleChanges", world="page"),

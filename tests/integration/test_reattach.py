@@ -44,7 +44,7 @@ def test_a_killed_daemon_is_started_again_without_waiting_for_its_zombie(chrome_
     try:
         admin.ensure_daemon(name=name, env=env)
         old = ipc.identify(name)
-        os.kill(old, signal.SIGKILL)
+        os.kill(old, getattr(signal, "SIGKILL", signal.SIGTERM))  # SIGTERM is TerminateProcess on Windows
         time.sleep(0.3)
 
         t = time.monotonic()
