@@ -32,6 +32,14 @@ also registers the MCP server; `--alias` adds a `browser-harness` command that r
 
 Then open `paddock watch` once: it is where agents' questions and approvals reach you.
 
+Optional, in each repository where agents should log in for you: `paddock secrets init`, then fill in
+`.paddock/.env` (`paddock guide logins`).
+
+Optional, the Chrome extension: `paddock setup extension`, then in Chrome open `chrome://extensions`, turn on
+Developer mode, choose Load unpacked and pick the folder it prints. Agent tabs then sit in named, coloured tab
+groups, and the toolbar button shows and answers agents' questions. It reads Chrome's target list (the
+"debugger" permission) only to match tabs; it never attaches to a page.
+
 ## Recording consent
 
 Run `paddock recordings`. If it reports `(default)`, ask the user once:

@@ -36,8 +36,42 @@ paddock watch
 ```
 
 A local page with every agent tab live, the questions agents are waiting on (approve, deny or "done" with a note),
-and what each agent did. Take over, pause or close any tab. Only on 127.0.0.1, behind a random token.
-From a terminal: `paddock log -f`, `paddock answer t3 done`, `paddock pause t3`, `paddock release --task checkout`.
+and what each agent did. Take over, pause, close, or **replay** any tab: agent tabs are recorded locally (rrweb,
+invisible to pages, passwords masked), so you can scrub through exactly what happened (`paddock replay t3`).
+Only on 127.0.0.1, behind a random token. From a terminal: `paddock log -f`, `paddock answer t3 done`,
+`paddock pause t3`, `paddock release --task checkout`.
+
+**In Chrome itself:** `paddock setup extension` adds a small extension that puts each agent's tabs in a named,
+coloured tab group and shows waiting questions on its toolbar button, where you can answer them.
+
+## Do it once, replay it forever
+
+```bash
+paddock save t3 expenses                    # what the agent just did in tab t3 → .paddock/workflows/expenses.py
+paddock run expenses amount=42              # replays in seconds, no model, no tokens
+paddock record expenses https://app.example # or: you do it once in Chrome while paddock watches
+```
+
+The saved file is plain Python: each step finds its element again by role and name, typed values become
+parameters, logins stay references. If the site changed and a step fails, the run stops there and the agent
+finishes by hand and saves again. `paddock guide workflows`.
+
+## Logins without showing the agent
+
+```bash
+paddock secrets init        # .paddock/.env in this repository, private and gitignored
+```
+
+```
+GITHUB_USERNAME=me@example.com
+GITHUB_PASSWORD=...
+GITHUB_TOTP=JBSWY3DP...     # optional: paddock makes the 6-digit code
+GITHUB_URL=github.com       # optional: never filled anywhere else
+```
+
+Agents call `login("github")` (multi-step forms and one-time codes included) or `fill_secret(ref, "github.password")`.
+Values go straight into the page: never returned, journaled, saved in workflows or shown in replays, and printed as
+`•••` if they reach a script's output. `paddock guide logins`.
 
 ## What agents get
 
@@ -50,6 +84,9 @@ From a terminal: `paddock log -f`, `paddock answer t3 done`, `paddock pause t3`,
 | **Separate profiles** | `new_tab(url, context="fresh")` has none of your logins; `context="b"` is a second account, reused by name. |
 | **Tasks** | `new_tab(..., task="x")` and `release_tabs(task="x")` tidy a whole task; the SessionEnd hook tidies a whole session. |
 | **Guardrails** | `PD_DENY` / `PD_ALLOW` sites, `PD_READONLY=1` (look, don't act), and a local journal of every action. |
+| **Named tabs** | `new_tab(url, name="checkout")`, then `paddock @checkout`: survives an agent forgetting its handle. |
+| **Smaller looks** | `snapshot(within="#results")`, `snapshot(viewport=True)`; `capture_screenshot(annotate=True)` draws refs on the image. |
+| **Debugging** | `network_log()`, `perf()`, `perf_trace()`, `console_log()`: all local. `paddock guide debugging`. |
 
 ## What's different from browser-harness
 

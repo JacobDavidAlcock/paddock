@@ -38,6 +38,17 @@ helpers is refused with `read-only`. `js()` still runs: scripts are trusted code
 - A paused tab refuses agent commands with `tab-paused`; agents should wait and retry.
 - `ask_human("...")` notifies the person (desktop notification; `PD_NOTIFY=0` turns it off) and waits.
 
+## Logins
+
+Logins live in `.paddock/.env` in the repository (`paddock guide logins`): values go into the page and never
+back to the agent, into the journal, a workflow or a replay's password fields, and a login bound to a site is
+refused anywhere else.
+
+## Replays
+
+Agent tabs are recorded with rrweb in the harness's isolated world (pages cannot see it; password fields masked)
+to `~/.config/paddock/tmp/replays/`, kept `PD_REPLAY_DAYS` (default 3); `PD_REPLAY=0` turns recording off.
+
 ## The journal
 
 Every agent action is recorded per tab (`journal()`, `paddock log [t3|all] [-f]`) and appended to a daily file
