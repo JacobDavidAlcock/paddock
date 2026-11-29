@@ -36,19 +36,28 @@ def watch_url(name=NAME):
         return None
 
 
-def state():
+def state(activity=0):
+    """Tabs with each one's last action; with `activity`, also the newest that many actions, newest first."""
     me = f"http://127.0.0.1:{Handler.port}/"
     every = daemon({"meta": "tabs"}).get("tabs", [])
     tabs = [t for t in every if not t["url"].startswith(me)]  # not this dashboard
     hidden = {t["tab"] for t in every} - {t["tab"] for t in tabs}
-    journal = [e for e in daemon({"meta": "journal", "tab": None, "limit": 60}).get("journal", []) if e["tab"] not in hidden]
+    limit = max(60, activity + 1)  # one past the page: there is more when it comes back
+    while True:  # this dashboard's own tab is left out, so widen the window until a page is full or history ends
+        raw = daemon({"meta": "journal", "tab": None, "limit": limit}).get("journal", [])
+        journal = [e for e in raw if e["tab"] not in hidden]
+        if len(journal) > activity or len(raw) < limit or limit >= 1000:
+            break
+        limit = min(limit * 2, 1000)
     last = {}
     for e in journal:
         last[e["tab"]] = e
     for t in tabs:
         if t["tab"] in last:
             t["last"] = last[t["tab"]]
-    return {"tabs": tabs, "journal": journal[::-1], "now": time.time(), "name": NAME}
+    newest = journal[::-1]
+    return {"tabs": tabs, "journal": newest[:activity], "latest": newest[:1], "more": len(newest) > activity,
+            "now": time.time(), "name": NAME}
 
 
 ACTIONS = {
@@ -101,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/":
                 return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
             if path == "/api/state":
-                return self._send(200, state())
+                return self._send(200, state(int((parse_qs(urlparse(self.path).query).get("activity") or ["0"])[0])))
             if path.startswith("/replay/"):
                 from . import replay
                 tab = path.rsplit("/", 1)[1]
@@ -266,6 +275,12 @@ code{font:12.5px ui-monospace,"Cascadia Mono",Consolas,monospace;background:var(
 .row .t,.row .ms{color:var(--muted);font:13px var(--num);font-variant-numeric:tabular-nums}.row .ms{text-align:right}
 .row .what{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row.err .what{color:var(--red);white-space:normal}
 details{margin-top:24px}summary{cursor:pointer;color:var(--muted);font-size:13px}
+#activity{margin-top:28px}#activity summary{list-style:none;display:flex;align-items:baseline;gap:10px;padding:4px 0;color:var(--ink)}
+#activity summary::-webkit-details-marker{display:none}#activity summary h2{margin:0}
+#activity summary::before{content:"";width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:translate(0,-2px) rotate(-45deg);transition:transform .15s}
+#activity[open] summary::before{transform:translate(0,-4px) rotate(45deg)}#activity[open] .peek{display:none}
+.peek{color:var(--muted);font-size:12.5px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;gap:8px;align-items:center}
+#activity .feed{margin-top:10px}.more{color:var(--muted);font-size:12.5px;text-align:center;padding:14px 0}
 .others{margin-top:8px;display:flex;flex-direction:column;gap:4px}.other{display:flex;gap:10px;align-items:center;font-size:13px}.other span{color:var(--muted)}
 .off{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--red);color:#fff;border-radius:8px;padding:8px 14px;font-size:13px;display:none}
 .big{position:fixed;inset:0;background:color-mix(in oklch,var(--paper) 55%,black 45%);display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;z-index:10}
@@ -279,7 +294,8 @@ details{margin-top:24px}summary{cursor:pointer;color:var(--muted);font-size:13px
 <section id="asks"></section>
 <h2>Agents <span class="n" id="agentsN"></span></h2><div id="agents" class="grid"></div>
 <details id="othersBox"><summary id="othersSum"></summary><div id="others" class="others"></div></details>
-<h2>Activity</h2><div id="feed" class="feed"></div>
+<details id="activity"><summary><h2>Activity</h2><span class="peek" id="peek"></span></summary>
+<div id="feed" class="feed"></div><div class="more" id="more"></div></details>
 </main><div class="big" id="big" onclick="if (event.target === this) collapse()">
 <div class="bigbar"><span id="bigTitle"></span><span class="state live"><i></i>live</span><button class="ghost" onclick="collapse()">Close (Esc)</button></div>
 <img id="bigImg" alt="" src=""></div><div class="off" id="off">Lost contact with the daemon. Retrying…</div>
@@ -438,16 +454,34 @@ function render(s) {
   $("othersBox").style.display = others.length ? "" : "none";
   $("othersSum").textContent = `Your other tabs (${others.length})`;
   $("others").innerHTML = others.map(t => `<div class="other"><b>${esc(t.tab)}</b> ${esc(t.title || "")} <span>${esc(host(t.url))}</span></div>`).join("");
-  $("feed").innerHTML = s.journal.length ? s.journal.slice(0, 40).map(e => `
+  const l = s.latest[0];
+  $("peek").innerHTML = l ? `${cloth(l.tab, keys[l.tab] || "agent")}<span>${esc(describe(l))}</span><time>${ago(now, l.at)}</time>` : "";
+  if (!$("activity").open) return;
+  more = s.more;
+  $("more").textContent = s.more ? "Scroll for more" : s.journal.length > PAGE ? "That's everything" : "";
+  $("feed").innerHTML = s.journal.length ? s.journal.map(e => `
     <div class="row ${e.error ? "err" : ""}"><span class="t">${clock(e.at)}</span>${cloth(e.tab, keys[e.tab] || "agent")}
       <span class="what">${esc(e.error ? describe(e) + ": " + e.error : describe(e))}</span><span class="ms">${e.ms} ms</span></div>`).join("")
     : `<div class="row"><span></span><span></span><span class="what" style="color:var(--muted)">Nothing yet.</span><span></span></div>`;
+  setTimeout(nextPage);  // a short list on a tall window: keep filling it
 }
+// Activity: shut by default (remembered); open, it shows PAGE actions and the next PAGE each time its end scrolls into view.
+const PAGE = 40;
+let shown = PAGE, more = false;
+try { $("activity").open = localStorage.getItem("pd-activity") === "open"; } catch {}
+$("activity").addEventListener("toggle", () => {
+  try { localStorage.setItem("pd-activity", $("activity").open ? "open" : "shut"); } catch {}
+  shown = PAGE; refresh();
+});
+function nextPage() {  // the end of the list is on screen (or nearly): fetch the next page
+  if (more && $("activity").open && $("more").getBoundingClientRect().top < innerHeight + 200) { shown += PAGE; more = false; refresh(); }
+}
+addEventListener("scroll", nextPage, {passive: true});
 let busy = false;
 async function refresh() {
   if (busy || document.activeElement?.tagName === "INPUT") return;
   busy = true;
-  try { render(await api("/api/state")); $("off").style.display = "none"; }
+  try { render(await api("/api/state?activity=" + ($("activity").open ? shown : 0))); $("off").style.display = "none"; }
   catch { $("off").style.display = "block"; }
   finally { busy = false; }
 }

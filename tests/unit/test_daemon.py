@@ -1130,3 +1130,23 @@ def test_the_journal_keeps_no_script_text_or_url_tokens():
          req("t1", "Runtime.evaluate", expression="document.querySelector('#pw').value = 'hunter2'"))
     text = json.dumps(_run(d, meta("journal", tab="t1"))[0])
     assert "s3cret" not in text and "hunter2" not in text and "https://a.example/reset" in text
+
+
+def test_dashboard_activity_pages_skip_its_own_tab(monkeypatch):
+    """The dashboard leaves its own tab out of the feed: a page is filled from further back, not cut short."""
+    from paddock import watch
+    monkeypatch.setattr(watch.Handler, "port", 9339)
+    agent = [{"tab": "t1", "at": i, "do": "Runtime.evaluate"} for i in range(100)]
+    own = [{"tab": "t9", "at": 100 + i, "do": "Runtime.evaluate"} for i in range(150)]  # newer, all the dashboard's
+    tabs = [{"tab": "t1", "url": "https://a.example/", "held": True}, {"tab": "t9", "url": "http://127.0.0.1:9339/?t=x"}]
+    journal = agent + own
+
+    def daemon(req, timeout=10.0):
+        return {"tabs": tabs} if req["meta"] == "tabs" else {"journal": journal[-req["limit"]:]}
+    monkeypatch.setattr(watch, "daemon", daemon)
+    first = watch.state(40)
+    assert [e["at"] for e in first["journal"]] == list(range(99, 59, -1)) and first["more"]
+    assert first["latest"][0]["at"] == 99 and not any(e["tab"] == "t9" for e in first["journal"])
+    last = watch.state(120)
+    assert len(last["journal"]) == 100 and not last["more"]  # all of the agent's history, then the end
+    assert watch.state(0)["journal"] == [] and watch.state(0)["tabs"][0]["last"]["at"] == 99

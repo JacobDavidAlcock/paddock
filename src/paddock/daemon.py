@@ -1294,7 +1294,7 @@ class Daemon:
                     page = {"targetId": t.target, "title": info.get("title") or "(untitled)", "url": info.get("url") or ""}
             return {"target_id": t and t.target, "session_id": t and t.session, "page": page}
         if meta == "journal":
-            n = max(1, min(int(req.get("limit") or 30), JOURNAL_BUF))
+            n = max(1, min(int(req.get("limit") or 30), JOURNAL_BUF if req.get("tab") else 5 * JOURNAL_BUF))
             if req.get("tab"):
                 return {"journal": list(self._resolve(req, gate=False, touch=False).journal)[-n:]}
             entries = sorted((e for t in self.tabs.values() for e in t.journal), key=lambda e: e["at"])
