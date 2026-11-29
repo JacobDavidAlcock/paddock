@@ -367,7 +367,7 @@ def _record_steps(events, host):
 
 def record_cli(args):
     """`paddock record NAME [URL]`: open a tab, record what the person does there, save it as workflow NAME."""
-    import select as select_mod
+    import threading
     from urllib.parse import urlparse
     from . import admin
     if not args or not re.fullmatch(r"[A-Za-z][\w-]{0,63}", args[0]):
@@ -383,6 +383,8 @@ def record_cli(args):
     h._send({"meta": "trail", "clear": True})
     h._send({"meta": "show", "tab": tab, "person": True})  # the person needs to see it
     print(f"recording in tab {tab}: do the task in Chrome, then press Enter here (Ctrl-C to cancel)", flush=True)
+    done = threading.Event()  # a thread, not select(): Windows cannot select() on stdin
+    threading.Thread(target=lambda: (sys.stdin.readline(), done.set()), daemon=True).start()
     steps = [{"do": "goto", "url": url}] if url != "about:blank" else []
     last_url, last_action = url, time.monotonic()
     try:
@@ -410,8 +412,7 @@ def record_cli(args):
                             steps.pop()
                         steps.append(s)
                         print(f"  + {s['do']} {s.get('target', {}).get('name') or s.get('key', '')}", flush=True)
-            if select_mod.select([sys.stdin], [], [], 0.4)[0]:
-                sys.stdin.readline()
+            if done.wait(0.4):
                 break
     except KeyboardInterrupt:
         print("cancelled: nothing saved", file=sys.stderr)
