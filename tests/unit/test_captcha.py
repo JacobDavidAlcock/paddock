@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from browser_harness import daemon, helpers
+from paddock import daemon, helpers
 
 STARTED, FINISHED, CHANGED = (f"BrowserUse.captchaSolver{e}" for e in ("Started", "Finished", "StateChanged"))
 DEMO = "https://www.google.com/recaptcha/api2/demo"
@@ -220,13 +220,13 @@ def test_concurrent_callers_share_one_result(solver):
 
 
 def test_off_switch_never_turns_the_solver_on(solver, monkeypatch):
-    """Browser(captcha_solver=False) in browser-use sets BU_CAPTCHA_SOLVER=off: solve_captcha() must keep it off."""
+    """Browser(captcha_solver=False) in browser-use sets PD_CAPTCHA_SOLVER=off: solve_captcha() must keep it off."""
     solver.cdp.enabled = False
-    monkeypatch.setenv("BU_CAPTCHA_SOLVER", "off")
+    monkeypatch.setenv("PD_CAPTCHA_SOLVER", "off")
     r = helpers.solve_captcha(start_timeout=0.3)
     assert (r["solved"], r["detail"]) == (
-        False, "solver unavailable: BU_CAPTCHA_SOLVER=off turned it off; handle the captcha yourself")
-    with pytest.raises(RuntimeError, match="BU_CAPTCHA_SOLVER=off"):  # the daemon refuses callers without the env
+        False, "solver unavailable: PD_CAPTCHA_SOLVER=off turned it off; handle the captcha yourself")
+    with pytest.raises(RuntimeError, match="PD_CAPTCHA_SOLVER=off"):  # the daemon refuses callers without the env
         helpers._send({"meta": "captcha", "op": "enable", "caller": "c", "lease": 1})
     assert solver.cdp.sets == [] and solver.cdp.enabled is False
 

@@ -18,7 +18,7 @@ To work in a tab the person already has open, take it explicitly with
 
 ## Startup sequence
 
-1. `browser-harness` calls `ensure_daemon()`; it reuses the running daemon, so Chrome asks to Allow only once per run.
+1. `paddock` calls `ensure_daemon()`; it reuses the running daemon, so Chrome asks to Allow only once per run.
 2. `list_tabs()` to see what is open.
 3. `new_tab(url)` for a fresh tab, or `switch_tab(target_id)` to take a listed one. Neither changes Chrome's visible tab; use `activate_tab(target_id)` only for a user-requested visible switch.
 

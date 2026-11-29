@@ -1,6 +1,6 @@
 """A daemon killed under the process that spawned it is started again at once (browser-use's reattach).
 
-Needs a Chrome/Chromium binary (BH_TEST_CHROME or on PATH); skipped otherwise.
+Needs a Chrome/Chromium binary (PD_TEST_CHROME or on PATH); skipped otherwise.
 """
 import os
 import shutil
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from browser_harness import _ipc as ipc, admin
+from paddock import _ipc as ipc, admin
 
 from .test_network_idle import _chrome
 
@@ -40,7 +40,7 @@ def test_a_killed_daemon_is_started_again_without_waiting_for_its_zombie(chrome_
     """It stayed a zombie of this process, with its pid and start time, and ensure_daemon() waited 60 s for it to
     come up, then failed with the dead daemon's last log line."""
     name = f"test-{uuid.uuid4().hex[:8]}"
-    env = {"BU_CDP_WS": chrome_ws, "BH_TAB_MARKER": "0"}
+    env = {"PD_CDP_WS": chrome_ws, "PD_TAB_MARKER": "0"}
     try:
         admin.ensure_daemon(name=name, env=env)
         old = ipc.identify(name)

@@ -219,7 +219,7 @@ from urllib.parse import urlencode, quote
 BASE = "https://en.wikipedia.org"
 # Wikimedia asks API clients to identify themselves; from a browser, Api-User-Agent is the header for that.
 # The browser's own User-Agent is left untouched.
-HEADERS = {"Api-User-Agent": "browser-harness-wikipedia-skill/1.0 (https://github.com/browser-use/browser-harness)"}
+HEADERS = {"Api-User-Agent": "paddock-wikipedia-skill/1.0 (https://github.com/browser-use/browser-harness)"}
 
 # Same-origin fetch() needs a tab on en.wikipedia.org; /wiki/Main_Page is allowed by robots.txt.
 new_tab(BASE + "/wiki/Main_Page")

@@ -422,7 +422,7 @@ The API hosts answer plain HTTP with no key. The block sends a truthful User-Age
 import json, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 
-UA = "browser-harness-defillama-skill/1.0 Python-urllib"   # truthful client name, no browser UA
+UA = "paddock-defillama-skill/1.0 Python-urllib"   # truthful client name, no browser UA
 PAUSE = 0.5
 
 def api(url):

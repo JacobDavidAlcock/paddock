@@ -1,7 +1,7 @@
-"""Browser Use Cloud auth for browser-harness.
+"""Browser Use Cloud auth for paddock.
 
 The model-facing contract stays small: cloud browser startup either has a key
-or tells the agent to run `browser-harness auth login`. OAuth details live here.
+or tells the agent to run `paddock auth login`. OAuth details live here.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from .naming import cli_name
 
 AUTH_BASE = "https://api.browser-use.com"
 # Browser Use currently exposes this registered CLI OAuth client. Keep an env
-# escape hatch so a dedicated browser-harness client can be used once issued.
+# escape hatch so a dedicated paddock client can be used once issued.
 DEFAULT_CLIENT_ID = "browser-use-terminal"
 CALLBACK_PATH = "/browser-use-cloud/callback"
 AUTH_TIMEOUT_SECONDS = 600
@@ -121,11 +121,11 @@ def auth_base() -> str:
 
 
 def client_id() -> str:
-    return os.environ.get("BROWSER_HARNESS_OAUTH_CLIENT_ID") or DEFAULT_CLIENT_ID
+    return os.environ.get("PADDOCK_OAUTH_CLIENT_ID") or DEFAULT_CLIENT_ID
 
 
 def auth_path() -> Path:
-    override = os.environ.get("BH_AUTH_PATH")
+    override = os.environ.get("PD_AUTH_PATH")
     if override:
         return Path(override).expanduser()
     return paths.config_dir() / "auth.json"
@@ -221,7 +221,7 @@ def start_browser_auth(*, open_url=True, timeout=AUTH_TIMEOUT_SECONDS) -> Browse
         "code_challenge": challenge,
         "code_challenge_method": "S256",
         "state": state,
-        "device_name": os.environ.get("BH_DEVICE_NAME") or "browser-harness",
+        "device_name": os.environ.get("PD_DEVICE_NAME") or "paddock",
     }
     try:
         data = _post_json(f"{auth_base()}/cloud/cli-auth/browser", req)
@@ -299,7 +299,7 @@ def browser_login(*, open_url=True, json_output=False, timeout=AUTH_TIMEOUT_SECO
 def start_device_auth(*, open_url=True) -> DeviceAuthStart:
     data = _post_json(
         f"{auth_base()}/cloud/cli-auth/device",
-        {"client_id": client_id(), "device_name": os.environ.get("BH_DEVICE_NAME") or "browser-harness"},
+        {"client_id": client_id(), "device_name": os.environ.get("PD_DEVICE_NAME") or "paddock"},
     )
     device_code = data.get("device_code")
     user_code = data.get("user_code")

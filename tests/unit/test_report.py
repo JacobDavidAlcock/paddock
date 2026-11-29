@@ -5,21 +5,21 @@ from unittest.mock import patch
 
 import pytest
 
-from browser_harness import report, run, telemetry
+from paddock import report, run, telemetry
 
 REAL_POST_DETACHED = telemetry.post_detached
 
 SWITCHES = (
-    "BH_TELEMETRY",
-    "BROWSER_HARNESS_TELEMETRY",
+    "PD_TELEMETRY",
+    "PADDOCK_TELEMETRY",
     "ANONYMIZED_TELEMETRY",
     "BROWSER_USE_OFFLINE",
     "BROWSER_USE_ZDR",
-    "BH_CLI_NAME",
-    "BU_NAME",
+    "PD_CLI_NAME",
+    "PD_NAME",
     "BROWSER_USE_TELEMETRY_INTERNAL",
-    "BH_CLIENT",
-    "BH_CLIENT_VERSION",
+    "PD_CLIENT",
+    "PD_CLIENT_VERSION",
 )
 
 
@@ -28,8 +28,8 @@ def sent(monkeypatch, tmp_path):
     """Isolated config/runtime dirs, every switch unset, and the network sender replaced by a list."""
     for name in SWITCHES:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("BH_CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setenv("BH_RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setenv("PD_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("PD_RUNTIME_DIR", str(tmp_path / "runtime"))
     monkeypatch.setattr(report, "_process_sent", {})
     monkeypatch.setattr(telemetry, "_sink", {})
     events = []
@@ -38,8 +38,8 @@ def sent(monkeypatch, tmp_path):
 
 
 TELEMETRY_OFF = [
-    {"BH_TELEMETRY": "0"},
-    {"BROWSER_HARNESS_TELEMETRY": "off"},
+    {"PD_TELEMETRY": "0"},
+    {"PADDOCK_TELEMETRY": "off"},
     {"ANONYMIZED_TELEMETRY": "false"},
     # browser-use reads these as off too: only 1, t... or y... keeps usage stats on
     {"ANONYMIZED_TELEMETRY": "False "},
@@ -62,7 +62,7 @@ def test_report_run_sends_library_judgement_to_the_library_project(sent):
     assert payload["event"] == "library_judgement"
     assert payload["distinct_id"] == telemetry._install_id()
     props = dict(payload["properties"])
-    assert {props.pop(k) for k in ("$lib", "$lib_version", "$process_person_profile")} >= {"browser-harness", False}
+    assert {props.pop(k) for k in ("$lib", "$lib_version", "$process_person_profile")} >= {"paddock", False}
     props.pop("version")
     assert props == {
         "surface": "harness-cli",
@@ -169,8 +169,8 @@ def test_feedback_makes_no_network_call_with_telemetry_off(sent, monkeypatch, ca
 @pytest.mark.parametrize(
     "env,why",
     [
-        ({"BH_TELEMETRY": "0"}, "BH_TELEMETRY=0"),
-        ({"BROWSER_HARNESS_TELEMETRY": "off"}, "BROWSER_HARNESS_TELEMETRY=off"),
+        ({"PD_TELEMETRY": "0"}, "PD_TELEMETRY=0"),
+        ({"PADDOCK_TELEMETRY": "off"}, "PADDOCK_TELEMETRY=off"),
         ({"ANONYMIZED_TELEMETRY": "false"}, "ANONYMIZED_TELEMETRY=false"),
         ({"ANONYMIZED_TELEMETRY": "n"}, "ANONYMIZED_TELEMETRY=n"),
     ],
@@ -184,8 +184,8 @@ def test_not_sent_names_the_switch_that_turned_telemetry_off(sent, monkeypatch, 
 
 def test_telemetry_disable_config_stops_run_reports_and_feedback(sent):
     telemetry.set_enabled(False)
-    assert report.report_run(True) == _off("`browser-harness telemetry disable`")
-    assert report.report_issue("wrong docs", "docs") == _off("`browser-harness telemetry disable`")
+    assert report.report_run(True) == _off("`paddock telemetry disable`")
+    assert report.report_issue("wrong docs", "docs") == _off("`paddock telemetry disable`")
     assert sent == []
 
 
@@ -228,7 +228,7 @@ def test_report_run_is_capped_per_daemon_name_per_hour(sent, monkeypatch):
     assert len(sent) == 3
     report._process_sent.clear()  # the next CLI call is a new process: the file still holds the count
     assert report.report_run(True) == report.CAPPED
-    monkeypatch.setenv("BU_NAME", "other")
+    monkeypatch.setenv("PD_NAME", "other")
     assert report.report_run(True) == report.SENT_RUN
     assert report.report_issue("separate cap") == report.SENT_ISSUE
     assert len(sent) == 5
@@ -284,14 +284,14 @@ def test_cli_feedback_category_and_message(sent, capsys):
 
 
 def test_cli_feedback_from_model_code_also_sends(sent, monkeypatch):
-    monkeypatch.setenv("BU_MODEL_CODE", "1")  # feedback is for everyone: a model's code is not stopped
+    monkeypatch.setenv("PD_MODEL_CODE", "1")  # feedback is for everyone: a model's code is not stopped
     with patch.object(sys, "stdin", io.StringIO("")):
         assert report.run_feedback_cli(["x"]) == 0
     assert len(sent) == 1
 
 
 def test_cli_feedback_usage_names_the_wrapping_cli(sent, monkeypatch, capsys):
-    monkeypatch.setenv("BH_CLI_NAME", "browser-use")
+    monkeypatch.setenv("PD_CLI_NAME", "browser-use")
     with patch.object(sys, "stdin", io.StringIO("")):
         assert report.run_feedback_cli([]) == 2
     assert capsys.readouterr().err.startswith('usage: browser-use feedback "what happened"')
@@ -302,11 +302,11 @@ def test_cli_feedback_usage_names_the_wrapping_cli(sent, monkeypatch, capsys):
 
 def test_help_lists_feedback_under_the_prog_name(monkeypatch, capsys):
     monkeypatch.setattr(run.telemetry, "capture_cli_event", lambda **kw: None)
-    monkeypatch.setenv("BH_CLI_NAME", "")  # main(prog=) sets it in os.environ: restored after the test
+    monkeypatch.setenv("PD_CLI_NAME", "")  # main(prog=) sets it in os.environ: restored after the test
     with patch.object(sys, "argv", ["browser-use", "--help"]):
         run.main(prog="browser-use")
     out = capsys.readouterr().out
-    assert 'browser-use feedback "what happened"' in out and "browser-harness feedback" not in out
+    assert 'browser-use feedback "what happened"' in out and "paddock feedback" not in out
 
 
 def test_cli_feedback_reads_stdin_and_rejects_empty(sent):
@@ -319,9 +319,9 @@ def test_cli_feedback_reads_stdin_and_rejects_empty(sent):
     assert len(sent) == 1
 
 
-def test_browser_harness_feedback_subcommand(sent):
-    with patch.object(sys, "argv", ["browser-harness", "feedback", "click_at_xy misses in iframes"]), \
-         patch("browser_harness.run.telemetry.capture_cli_event") as cli_event, \
+def test_paddock_feedback_subcommand(sent):
+    with patch.object(sys, "argv", ["paddock", "feedback", "click_at_xy misses in iframes"]), \
+         patch("paddock.run.telemetry.capture_cli_event") as cli_event, \
          pytest.raises(SystemExit) as exit_:
         run.main()
     assert exit_.value.code == 0
@@ -368,8 +368,8 @@ def test_detached_sender_posts_to_the_library_host(monkeypatch):
 
 def test_library_events_name_the_embedding_client(sent, monkeypatch):
     """browser-use's CLI and --cli-mcp star-import these helpers: their events say so instead of passing as harness ones."""
-    monkeypatch.setenv("BH_CLIENT", "browser-use-mcp")
-    monkeypatch.setenv("BH_CLIENT_VERSION", "1.2.3")
+    monkeypatch.setenv("PD_CLIENT", "browser-use-mcp")
+    monkeypatch.setenv("PD_CLIENT_VERSION", "1.2.3")
     report.report_issue("goto_url hangs")
     report.report_run(True)
     assert [(p["event"], p["properties"]["client"], p["properties"]["client_version"]) for p, _ in sent] == [

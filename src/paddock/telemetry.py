@@ -1,4 +1,4 @@
-"""Best-effort, opt-out telemetry for browser-harness."""
+"""Best-effort, opt-out telemetry for paddock."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from .naming import cli_name
 
 POSTHOG_KEY = "phc_rCPCLPtaXB3EuBdiH7JLKtU2Wj5iPnuwdsbw58CnjYXc"
 POSTHOG_HOST = "https://eu.i.posthog.com"
-DISABLE_ENVS = ("BH_TELEMETRY", "BROWSER_HARNESS_TELEMETRY", "ANONYMIZED_TELEMETRY")
+DISABLE_ENVS = ("PD_TELEMETRY", "PADDOCK_TELEMETRY", "ANONYMIZED_TELEMETRY")
 FORBIDDEN_KEYS = (
     "api_key",
     "content",
@@ -91,7 +91,7 @@ def _save_config(data: dict) -> None:
 
 def _version() -> str:
     try:
-        return version("browser-harness")
+        return version("paddock")
     except PackageNotFoundError:
         return ""
     except Exception:
@@ -205,7 +205,7 @@ try:
         job['url'],
         method='POST',
         data=json.dumps(job['payload']).encode('utf-8'),
-        headers={'Content-Type': 'application/json', 'User-Agent': 'browser-harness'},
+        headers={'Content-Type': 'application/json', 'User-Agent': 'paddock'},
     )
     urllib.request.urlopen(request, timeout=job['timeout']).close()
 except Exception:
@@ -219,7 +219,7 @@ def _send_detached(payload: dict) -> None:
     if "send" in _sink:
         _sink["send"](payload)
         return
-    post_detached(payload, os.environ.get("BH_POSTHOG_HOST", POSTHOG_HOST))
+    post_detached(payload, os.environ.get("PD_POSTHOG_HOST", POSTHOG_HOST))
 
 
 def post_detached(payload: dict, host: str) -> None:
@@ -228,7 +228,7 @@ def post_detached(payload: dict, host: str) -> None:
     host = host.rstrip("/")
     job = {
         "url": f"{host}/i/v0/e/",
-        "timeout": float(os.environ.get("BH_TELEMETRY_TIMEOUT", "5")),
+        "timeout": float(os.environ.get("PD_TELEMETRY_TIMEOUT", "5")),
         "payload": payload,
     }
     process = subprocess.Popen(
@@ -245,7 +245,7 @@ def post_detached(payload: dict, host: str) -> None:
 
 def _base_properties() -> dict:
     return {
-        "browser_harness_version": _version() or "unknown",
+        "paddock_version": _version() or "unknown",
         "python_version": platform.python_version(),
         "os": platform.system() or "unknown",
         "machine": platform.machine() or "unknown",
@@ -253,8 +253,8 @@ def _base_properties() -> dict:
 
 
 def _cdp_kind() -> str | None:
-    """BU_CDP_WS/BU_CDP_URL as 'local' (loopback), 'cloud' (Browser Use Cloud) or 'remote': never its host, IP or port."""
-    value = os.environ.get("BU_CDP_WS") or os.environ.get("BU_CDP_URL")
+    """PD_CDP_WS/PD_CDP_URL as 'local' (loopback), 'cloud' (Browser Use Cloud) or 'remote': never its host, IP or port."""
+    value = os.environ.get("PD_CDP_WS") or os.environ.get("PD_CDP_URL")
     if not value:
         return None
     try:
@@ -323,8 +323,8 @@ def capture_cli_event(
                 # 'cloud' | 'cdp' | 'local'
                 "browser": browser,
                 "cdp_kind": _cdp_kind(),
-                "client": os.environ.get("BH_CLIENT") or None,
-                "client_version": os.environ.get("BH_CLIENT_VERSION") or None,
+                "client": os.environ.get("PD_CLIENT") or None,
+                "client_version": os.environ.get("PD_CLIENT_VERSION") or None,
                 "agent_client": _detect_agent_client(),
                 "model": os.environ.get("BROWSER_USE_AGENT_MODEL") or None,
                 "model_provider": os.environ.get("BROWSER_USE_MODEL_PROVIDER") or None,

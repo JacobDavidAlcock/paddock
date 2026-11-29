@@ -11,7 +11,7 @@ robots.txt (checked 2026-10-23) for `User-agent: *` disallows /store/search and 
 - A name that does not match a developer exactly gives a Not Found page.
 - The skill does not use search: /store/search is disallowed by robots.txt. Start from package names you already have, or from a developer page.
 - Across today's runs (detail pages over HTTP at 0.5-1 s spacing, detail and developer pages in the browser): no 429, no CAPTCHA, no consent interstitial.
-- The plain-HTTP code sends a truthful client User-Agent (`browser-harness-skill/1.0 (Python urllib)`); Play served detail pages to it normally.
+- The plain-HTTP code sends a truthful client User-Agent (`paddock-skill/1.0 (Python urllib)`); Play served detail pages to it normally.
 
 ## What works
 
@@ -22,7 +22,7 @@ Runs as a single script. `play_app()` handles one package name. Every request re
 ```python
 import re, json, time, email.utils, urllib.parse, urllib.request, urllib.error
 
-H = {"User-Agent": "browser-harness-skill/1.0 (Python urllib)", "Accept-Language": "en-US,en;q=0.9"}
+H = {"User-Agent": "paddock-skill/1.0 (Python urllib)", "Accept-Language": "en-US,en;q=0.9"}
 HL, GL = "en_US", "US"          # language and store country (country sets currency and availability)
 RETRY_CODES = {429, 500, 502, 503, 504}
 MAX_WAIT = 120                  # seconds; a longer Retry-After stops the run instead of sleeping

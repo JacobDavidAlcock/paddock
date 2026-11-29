@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from browser_harness import daemon
+from paddock import daemon
 
 
 def test_publish_own_pid_never_truncates_parent_record(tmp_path, monkeypatch):
@@ -174,7 +174,7 @@ def test_owner_watch_stops_the_daemon_only_after_the_owner_dies(monkeypatch):
 @pytest.mark.parametrize(("raw", "pid"), [("", None), ("abc", None), ("0", None), ("-3", None), ("4242", 4242)])
 def test_owner_pid_is_opt_in_and_validated(monkeypatch, raw, pid):
     monkeypatch.setattr(daemon, "log", lambda msg: None)
-    monkeypatch.setenv("BH_OWNER_PID", raw)
+    monkeypatch.setenv("PD_OWNER_PID", raw)
 
     assert daemon._owner_pid() == pid
 
@@ -190,7 +190,7 @@ def test_sigterm_and_sighup_run_the_normal_shutdown(tmp_path, sig):
 
     code = f"""
 import asyncio, os, signal, types
-from browser_harness import daemon
+from paddock import daemon
 daemon.log = lambda msg: None
 async def main():
     d = types.SimpleNamespace(stop=asyncio.Event())
@@ -200,7 +200,7 @@ async def main():
     print("graceful")
 asyncio.run(main())
 """
-    env = {**os.environ, "BH_HOME": str(tmp_path), "ANONYMIZED_TELEMETRY": "false"}
+    env = {**os.environ, "PD_HOME": str(tmp_path), "ANONYMIZED_TELEMETRY": "false"}
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=30)
 
     assert (out.returncode, out.stdout.strip()) == (0, "graceful"), out.stderr
@@ -672,7 +672,7 @@ def test_downloads_reported_on_a_browser_session_reach_the_owner_of_their_tab():
 
 
 def test_set_session_from_a_0_1_13_client_makes_its_tab_current():
-    """browser-harness 0.1.13 (what browser-use pinned) switches tabs with a raw attach, then meta set_session. 0.1.14
+    """paddock 0.1.13 (what browser-use pinned) switches tabs with a raw attach, then meta set_session. 0.1.14
     answered "unknown request 'set_session'" with the same protocol number, so every 0.1.13 switch_tab() and second
     new_tab() on a daemon a 0.1.14 client had started raised."""
     d = _daemon(PERSON)
@@ -892,7 +892,7 @@ def _settle(d, *reqs, events=()):
 
 @pytest.mark.parametrize("value", ["0", "false", "NO", "off"])
 def test_tab_marker_can_be_disabled(monkeypatch, value):
-    monkeypatch.setenv("BH_TAB_MARKER", value)
+    monkeypatch.setenv("PD_TAB_MARKER", value)
     d = _daemon()
     _run(d, cmd("a"))
 
@@ -903,7 +903,7 @@ def test_tab_marker_can_be_disabled(monkeypatch, value):
 
 
 def test_tab_title_shows_owner_and_mark_on_attach_load_name_and_mark(monkeypatch):
-    monkeypatch.delenv("BH_TAB_MARKER", raising=False)
+    monkeypatch.delenv("PD_TAB_MARKER", raising=False)
     d = _daemon()
     _settle(d, cmd("agent-7"))
     sid = d.owners["agent-7"].tabs["tab-1"]
@@ -916,7 +916,7 @@ def test_tab_title_shows_owner_and_mark_on_attach_load_name_and_mark(monkeypatch
 
 
 def test_a_session_id_is_never_written_into_a_title(monkeypatch):
-    monkeypatch.delenv("BH_TAB_MARKER", raising=False)
+    monkeypatch.delenv("PD_TAB_MARKER", raising=False)
     d = _daemon()
 
     _settle(d, cmd("a824b551-3041-4f69-a2a6-456b44e6834f"), cmd("019a3f2c7b1d7e4f9a3c5d6e7f8091a2"), cmd("checkout-agent"))
@@ -925,7 +925,7 @@ def test_a_session_id_is_never_written_into_a_title(monkeypatch):
 
 
 def test_default_owner_keeps_the_plain_horse(monkeypatch):
-    monkeypatch.delenv("BH_TAB_MARKER", raising=False)
+    monkeypatch.delenv("PD_TAB_MARKER", raising=False)
     d = _daemon()
 
     _settle(d, cmd("default"))
@@ -957,7 +957,7 @@ def test_mark_tab_only_marks_your_tabs_with_a_known_mark():
 
 
 def _idle_owner_with_five_tabs(monkeypatch):
-    monkeypatch.delenv("BH_TAB_MARKER", raising=False)
+    monkeypatch.delenv("PD_TAB_MARKER", raising=False)
     d = _daemon(PERSON, ("person-2", "https://docs.example/"))
     _run(d, cmd("a"), meta("a", "new_tab"), meta("a", "mark_tab", mark="deliverable"),
          meta("a", "switch_tab", target_id="person-2"), meta("a", "mark_tab", mark="handoff"),
@@ -969,7 +969,7 @@ def _idle_owner_with_five_tabs(monkeypatch):
 
 def test_idle_release_gives_tabs_back_and_closes_nothing(monkeypatch):
     """The current tab and marked tabs stay as they are; the rest is detached with a clean title."""
-    monkeypatch.delenv("BH_CLOSE_IDLE_TABS", raising=False)
+    monkeypatch.delenv("PD_CLOSE_IDLE_TABS", raising=False)
     d = _idle_owner_with_five_tabs(monkeypatch)
     current_session = d.owners["a"].tabs["tab-7"]
 
@@ -987,7 +987,7 @@ def test_idle_release_gives_tabs_back_and_closes_nothing(monkeypatch):
 
 
 def test_idle_release_closes_opened_tabs_only_when_asked(monkeypatch):
-    monkeypatch.setenv("BH_CLOSE_IDLE_TABS", "1")
+    monkeypatch.setenv("PD_CLOSE_IDLE_TABS", "1")
     d = _idle_owner_with_five_tabs(monkeypatch)
 
     asyncio.run(d.sweep())
@@ -1015,7 +1015,7 @@ def test_an_idle_owners_tab_can_be_taken_and_it_learns_tab_released():
 
 def test_release_tabs_closes_what_the_agent_opened_and_leaves_the_rest(monkeypatch):
     """Found on real Chrome: an agent that finished left its own about:blank tab behind."""
-    monkeypatch.delenv("BH_CLOSE_IDLE_TABS", raising=False)
+    monkeypatch.delenv("PD_CLOSE_IDLE_TABS", raising=False)
     d = _idle_owner_with_five_tabs(monkeypatch)
     d.owners["a"].seen = time.time()
 
@@ -1070,8 +1070,8 @@ def test_a_returning_agent_is_told_which_tabs_were_given_back():
 
 def test_after_a_day_idle_the_last_tab_is_given_back_too(monkeypatch):
     """Otherwise every finished session keeps one attached, horse-titled tab for as long as Chrome runs."""
-    monkeypatch.delenv("BH_TAB_MARKER", raising=False)
-    monkeypatch.delenv("BH_CLOSE_IDLE_TABS", raising=False)
+    monkeypatch.delenv("PD_TAB_MARKER", raising=False)
+    monkeypatch.delenv("PD_CLOSE_IDLE_TABS", raising=False)
     d = _daemon(PERSON)
     _run(d, cmd("a"), cmd("b"), meta("b", "mark_tab", mark="deliverable"))
     d.owners["a"].seen = d.owners["b"].seen = time.time() - daemon.OWNER_FORGET - 1
@@ -1148,7 +1148,7 @@ def test_after_idle_the_next_command_still_goes_to_the_same_tab():
 
 def test_a_popup_from_an_owned_tab_is_never_closed_on_idle(monkeypatch):
     """The person may have opened it from a handoff tab."""
-    monkeypatch.setenv("BH_CLOSE_IDLE_TABS", "1")
+    monkeypatch.setenv("PD_CLOSE_IDLE_TABS", "1")
     d = _daemon(PERSON)
     _run(d, cmd("a"), meta("a", "mark_tab", mark="handoff"))
     d.cdp.pages["popup"] = "https://bank.example/"
@@ -1180,7 +1180,7 @@ def test_release_waits_for_the_owners_running_command_and_then_skips():
 
 
 def test_idle_release_never_closes_the_browsers_last_real_page(monkeypatch):
-    monkeypatch.setenv("BH_CLOSE_IDLE_TABS", "1")
+    monkeypatch.setenv("PD_CLOSE_IDLE_TABS", "1")
     d = _daemon(("settings", "chrome://settings/"))
     _run(d, cmd("a", "Page.navigate", url="https://shop.example/"), meta("a", "new_tab"))
     d.cdp.pages["tab-1"] = "https://shop.example/"
@@ -1311,7 +1311,7 @@ def test_enable_default_domains_swallows_errors_per_domain():
 
 
 def test_close_inspect_tabs_only_when_the_harness_opened_one(monkeypatch, tmp_path):
-    monkeypatch.setenv("BH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PD_CONFIG_DIR", str(tmp_path))
     inspect = ("inspect-tab", "chrome://inspect/#remote-debugging")
     d = _daemon(inspect, PERSON)
     monkeypatch.setattr(daemon, "harness_opened_inspect", lambda: False)
@@ -1360,13 +1360,13 @@ def test_ping_is_not_activity():
     ("default", "local", False, True, False),  # Chrome would ask to Allow again
     ("remote", "cloud", False, True, False),  # exit stops the paid browser and its logins
     ("rig", "cdp", False, False, False),  # provisioned: its first client may come 31 minutes later
-    ("rig", "cdp", False, True, True), ("default", "cdp", False, True, True),  # only with BH_IDLE_EXIT set
+    ("rig", "cdp", False, True, True), ("default", "cdp", False, True, True),  # only with PD_IDLE_EXIT set
     ("rig", "cdp", True, True, False), ("work", "local", True, False, False),  # an orchestrator requires it
 ])
 def test_only_unused_named_local_daemons_idle_exit_by_default(monkeypatch, name, kind, required, opted_in, exits):
-    monkeypatch.delenv("BH_IDLE_EXIT", raising=False)
+    monkeypatch.delenv("PD_IDLE_EXIT", raising=False)
     if opted_in:
-        monkeypatch.setenv("BH_IDLE_EXIT", "1800")
+        monkeypatch.setenv("PD_IDLE_EXIT", "1800")
     monkeypatch.setattr(daemon, "NAME", name)
     monkeypatch.setattr(daemon, "BROWSER_KIND", kind)
     monkeypatch.setattr(daemon, "log", lambda _m: None)
@@ -1381,7 +1381,7 @@ def test_only_unused_named_local_daemons_idle_exit_by_default(monkeypatch, name,
 
 
 def test_a_daemon_started_under_require_existing_never_idle_exits(monkeypatch):
-    monkeypatch.setenv("BH_REQUIRE_EXISTING_DAEMON", "1")
+    monkeypatch.setenv("PD_REQUIRE_EXISTING_DAEMON", "1")
     assert daemon.Daemon().keep is True
 
 

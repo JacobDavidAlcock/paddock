@@ -16,13 +16,13 @@ robots.txt (checked 2026-10-23) allows /maps/search/, /maps/place/ and /search?*
 
 ### 1. All fields via the tbm=map JSON (plain Python, no browser)
 
-Runs as-is with `python3` or inside `browser-harness` (standard library only).
+Runs as-is with `python3` or inside `paddock` (standard library only).
 
 ```python
 import gzip, html, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 HEADERS = {
-    "User-Agent": "browser-harness-skill-example",   # a truthful client UA was enough; no browser UA needed
+    "User-Agent": "paddock-skill-example",   # a truthful client UA was enough; no browser UA needed
     "Accept-Language": "en-US,en;q=0.9",
     "Accept-Encoding": "gzip",
 }
@@ -165,7 +165,7 @@ How the pieces fit (all observed in this run):
 - `d[64]` is the result list. Each row is `[meta, place]` with a 260-element `place` list. All 528 rows over 3 queries (27 pages) were places; no sponsored or empty rows appeared. The code still skips any row without a place name, in case ads show up for other queries.
 - The preload URL already contains `!7i20` (page size), percent-encoded as `%217i20` in the served HTML. The page's own scroll requests add `!8i20`, `!8i40`, ... so the code inserts `!8i<offset>` right after `!7i20`, in whichever encoding the URL uses. If the token is missing, or a page adds no new places (offset ignored), it raises instead of re-reading page 1.
 - `get()` retries a failed request (URL errors, connection resets, timeouts) twice (2 s, then 4 s) and then raises, so a transient error never silently ends the list early. HTTP 403 or 429 means blocked or rate-limited: `get()` raises at once without retrying; stop and back off.
-- User-Agent: the Python default, `curl/8.7.1` and `browser-harness-skill-example` all got the preload link and 20 rows per page. Non-browser UAs get each website as a `/url?q=<site>&...` redirect, which `parse_place` unwraps.
+- User-Agent: the Python default, `curl/8.7.1` and `paddock-skill-example` all got the preload link and 20 rows per page. Non-browser UAs get each website as a `/url?q=<site>&...` redirect, which `parse_place` unwraps.
 - Pages can overlap, so dedupe by `place_id`, not by name (chains such as "Epoch Coffee" have several locations with the same name).
 - `hours` keys start with today (the run was on a Friday, so `Friday` came first).
 

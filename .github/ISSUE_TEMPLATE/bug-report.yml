@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible bug in browser-harness.
+description: Report a reproducible bug in paddock.
 labels: [bug]
 body:
   - type: checkboxes
@@ -9,11 +9,11 @@ body:
       options:
         - label: I searched existing issues for duplicates.
           required: true
-        - label: I ran `browser-harness --doctor` and read the output.
+        - label: I ran `paddock --doctor` and read the output.
           required: true
         - label: I read the troubleshooting section of `install.md`.
           required: true
-        - label: This is a reproducible bug in browser-harness — not a question, feature request, or `cloud.browser-use.com` issue.
+        - label: This is a reproducible bug in paddock — not a question, feature request, or `cloud.browser-use.com` issue.
           required: true
 
   - type: textarea
@@ -31,7 +31,7 @@ body:
       description: Numbered steps. Include the exact command and the output you saw.
       placeholder: |
         1. Chrome 147 on default profile, remote debugging on
-        2. browser-harness <<'PY'
+        2. paddock <<'PY'
         print(page_info())
         PY
         3. RuntimeError: DevTools is not live yet on 127.0.0.1:9222
@@ -45,7 +45,7 @@ body:
       placeholder: |
         OS:
         Chrome version:
-        browser-harness --version:
-        browser-harness --doctor output:
+        paddock --version:
+        paddock --doctor output:
     validations:
       required: true

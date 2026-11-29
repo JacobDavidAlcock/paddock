@@ -105,7 +105,7 @@ Returns the same shape as the listing items:
 }
 ```
 
-`browser_harness.admin.list_cloud_profiles()` already wraps the listing
+`paddock.admin.list_cloud_profiles()` already wraps the listing
 + per-id GET; prefer it unless you need raw access.
 
 ## Companion script: `cleanup-zombies.py`
@@ -169,9 +169,9 @@ real Chrome once, then retry.
   `c or []`.
 - **`liveUrl` host is `live.browser-use.com`**, not
   `cloud.browser-use.com`. They're separate surfaces.
-- **`start_remote_daemon` overwrites `BU_CDP_WS`** in the daemon env;
+- **`start_remote_daemon` overwrites `PD_CDP_WS`** in the daemon env;
   re-read from `browser["cdpUrl"]` if you need the value afterwards.
-  (PR #300 stops `run.py` from clobbering an explicit `BU_CDP_URL`, but
+  (PR #300 stops `run.py` from clobbering an explicit `PD_CDP_URL`, but
   the daemon env still gets set.)
 - **`liveUrl` is single-session** — after stop, the URL no longer
   resolves; don't cache across calls.

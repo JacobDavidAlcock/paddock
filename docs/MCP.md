@@ -1,24 +1,24 @@
-# Browser Harness MCP Server
+# Paddock MCP Server
 
-The `browser-harness-mcp` command exposes `browser_harness.helpers` as MCP tools.
+The `paddock-mcp` command exposes `paddock.helpers` as MCP tools.
 It reuses the existing helper layer — no second CDP implementation and no changes
-inside `src/browser_harness/`.
+inside `src/paddock/`.
 
 ## Start
 
 From any directory:
 
 ```bash
-uvx --from 'browser-harness[mcp]' browser-harness-mcp
+uvx --from 'paddock[mcp]' paddock-mcp
 ```
 
 The server speaks MCP stdio and connects to the same local Chrome CDP endpoint
-(9222/9223) used by `browser-harness`. The daemon auto-starts on the first tool
+(9222/9223) used by `paddock`. The daemon auto-starts on the first tool
 call.
 
 ## Tools
 
-The browser control helpers from `browser_harness.helpers` are exposed as MCP
+The browser control helpers from `paddock.helpers` are exposed as MCP
 tools with a `browser_` prefix:
 
 - `browser_new_tab`
@@ -52,13 +52,13 @@ server process keeps running.
 On a Browser Use Cloud browser, a result can have a second text block (or, on
 error, end) with `[Captcha solver ...]` lines: a solve is running (wait with
 `browser_solve_captcha`; do not reload or navigate) or one just finished.
-`BU_CAPTCHA_SOLVER=off` stops `browser_solve_captcha` from switching the solver
+`PD_CAPTCHA_SOLVER=off` stops `browser_solve_captcha` from switching the solver
 on; it does not switch off a solver the browser already has on.
 
 Two more tools need no browser:
 
 - `browser_feedback(message, category)`: tells the Browser Use team what broke in
-  browser-harness or what would make it better. Sent only when telemetry is on.
+  paddock or what would make it better. Sent only when telemetry is on.
 - `browser_report_run(success, failure_reason, gotchas, bot_block)`: the agent's
   own verdict on its task, once at the end. Sent only when telemetry is on.
 
@@ -78,15 +78,15 @@ both; `BROWSER_USE_ZDR=1` sends them without their texts. See the 0.1.14 entry i
 ### Claude Code
 
 ```bash
-claude mcp add browser-harness \
-  uvx --from 'browser-harness[mcp]' browser-harness-mcp
+claude mcp add paddock \
+  uvx --from 'paddock[mcp]' paddock-mcp
 ```
 
 ### Devin
 
 ```bash
-devin mcp add -s project browser-harness -- \
-  uvx --from 'browser-harness[mcp]' browser-harness-mcp
+devin mcp add -s project paddock -- \
+  uvx --from 'paddock[mcp]' paddock-mcp
 ```
 
 ### Cursor / OpenClaw / other MCP clients
@@ -94,12 +94,12 @@ devin mcp add -s project browser-harness -- \
 ```json
 {
   "mcpServers": {
-    "browser-harness": {
+    "paddock": {
       "command": "uvx",
       "args": [
         "--from",
-        "browser-harness[mcp]",
-        "browser-harness-mcp"
+        "paddock[mcp]",
+        "paddock-mcp"
       ]
     }
   }
@@ -110,8 +110,8 @@ devin mcp add -s project browser-harness -- \
 
 ```bash
 npx @modelcontextprotocol/inspector \
-  uvx --from 'browser-harness[mcp]' browser-harness-mcp
+  uvx --from 'paddock[mcp]' paddock-mcp
 ```
 
-From a repository checkout, `uv run --extra mcp browser-harness-mcp` runs the
+From a repository checkout, `uv run --extra mcp paddock-mcp` runs the
 same packaged entry point against the current source.

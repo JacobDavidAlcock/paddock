@@ -1,12 +1,12 @@
 """library_judgement and library_feedback: the calling agent's verdict on its run, and what went wrong with
-browser-harness itself, sent to the Browser Use library PostHog project (not the harness project in telemetry.py).
+paddock itself, sent to the Browser Use library PostHog project (not the harness project in telemetry.py).
 
-Consent: both send only when usage telemetry is on. BH_TELEMETRY, BROWSER_HARNESS_TELEMETRY, ANONYMIZED_TELEMETRY,
-`browser-harness telemetry disable` and an embedding CLI's set_sink(enabled=...) each turn both off; the caller is told
+Consent: both send only when usage telemetry is on. PD_TELEMETRY, PADDOCK_TELEMETRY, ANONYMIZED_TELEMETRY,
+`paddock telemetry disable` and an embedding CLI's set_sink(enabled=...) each turn both off; the caller is told
 "Not sent: telemetry is off (<switch>)", so an agent never takes an unsent report as delivered.
-- library_feedback (report_issue(), `browser-harness feedback`, the MCP browser_feedback tool).
+- library_feedback (report_issue(), `paddock feedback`, the MCP browser_feedback tool).
 - library_judgement (report_run(), the MCP browser_report_run tool).
-At most 3 of each per hour per BU_NAME from the CLI, 3 per MCP server process. BROWSER_USE_OFFLINE=1 sends nothing at
+At most 3 of each per hour per PD_NAME from the CLI, 3 per MCP server process. BROWSER_USE_OFFLINE=1 sends nothing at
 all. BROWSER_USE_ZDR=1 sends both events without their texts. Every text is scrubbed (scrub) before it leaves: secrets,
 credentials, emails, URL queries, home folders. Neither event is ever routed through telemetry.set_sink(): they go to the
 library project with its own key."""
@@ -167,7 +167,7 @@ def _on(name: str) -> bool:
 
 def _off_reason() -> str | None:
     """The switch that turned usage telemetry off, or None when it is on: telemetry.is_enabled(), and
-    ANONYMIZED_TELEMETRY on as browser-use reads it (set: on only for 1, t..., y...; browser-harness alone keeps
+    ANONYMIZED_TELEMETRY on as browser-use reads it (set: on only for 1, t..., y...; paddock alone keeps
     'false ', 'n' or '' on)."""
     if name := telemetry._env_disabled_by():
         return f"{name}={os.environ[name]}"
@@ -175,7 +175,7 @@ def _off_reason() -> str | None:
     if raw is not None and raw.strip().lower()[:1] not in ("t", "y", "1"):
         return f"ANONYMIZED_TELEMETRY={raw.strip()}"
     if telemetry._load_config().get("disabled"):
-        return named("`browser-harness telemetry disable`")
+        return named("`paddock telemetry disable`")
     if not telemetry.is_enabled():
         return "the embedding CLI's telemetry setting"
     return None
@@ -197,7 +197,7 @@ def _counts_path():
 def _hour_cap(kind: str) -> bool:
     """True when this daemon name may send one more `kind` this hour; records it. Best effort: the file is shared by
     the CLI's processes; when it cannot be read or written, this process's own count still holds."""
-    key = f"{os.environ.get('BU_NAME', 'default')}:{kind}"
+    key = f"{os.environ.get('PD_NAME', 'default')}:{kind}"
     now = time.time()
     try:
         data = json.loads(_counts_path().read_text(encoding="utf-8"))
@@ -229,7 +229,7 @@ def _send(event: str, properties: dict) -> None:
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "properties": {
             **properties,
-            "$lib": "browser-harness",
+            "$lib": "paddock",
             "$lib_version": telemetry._version() or "unknown",
             "$process_person_profile": False,
         },
@@ -241,11 +241,11 @@ def _send(event: str, properties: dict) -> None:
 
 
 def _client() -> dict:
-    """The CLI or server that embeds the harness (BH_CLIENT, as cli_event): browser-use's CLI and --cli-mcp set
+    """The CLI or server that embeds the harness (PD_CLIENT, as cli_event): browser-use's CLI and --cli-mcp set
     browser-use-cli / browser-use-mcp, so their events are not counted as plain harness ones."""
     return {
-        "client": (os.environ.get("BH_CLIENT") or "")[:80] or None,
-        "client_version": (os.environ.get("BH_CLIENT_VERSION") or "")[:80] or None,
+        "client": (os.environ.get("PD_CLIENT") or "")[:80] or None,
+        "client_version": (os.environ.get("PD_CLIENT_VERSION") or "")[:80] or None,
     }
 
 
@@ -325,21 +325,21 @@ def report_run(success: bool, failure_reason: str | None = None, gotchas=(), bot
     """Report your own run once, at the end (or when you give up): honest success, the failure reason, up to 5 gotchas
     about the sites (what you observed, not guesses; no emails, names, account data, credentials or the task's
     values), bot_block=True if a bot wall or captcha blocked you. Sends nothing when telemetry is off; at most 3 per
-    hour per BU_NAME. Returns what happened."""
+    hour per PD_NAME. Returns what happened."""
     return send_judgement("harness-cli", success, failure_reason, gotchas, bot_block, description, cap=lambda: _hour_cap("run"))
 
 
 def report_issue(message: str, category: str = "bug") -> str:
-    """Tell the Browser Use team what went wrong with browser-harness itself (a helper that failed, wrong docs, a
+    """Tell the Browser Use team what went wrong with paddock itself (a helper that failed, wrong docs, a
     missing helper), not ordinary website problems. category: bug, docs, missing or other. Never include secrets or
-    personal data. Sends nothing when telemetry is off (the returned text says so); at most 3 per hour per BU_NAME,
-    shared with `browser-harness feedback`."""
+    personal data. Sends nothing when telemetry is off (the returned text says so); at most 3 per hour per PD_NAME,
+    shared with `paddock feedback`."""
     return send_feedback("harness-cli", message, category, cap=lambda: _hour_cap("feedback"))
 
 
-# --- `browser-harness feedback "<msg>"`: sent only with telemetry on ---
+# --- `paddock feedback "<msg>"`: sent only with telemetry on ---
 
-FEEDBACK_USAGE = 'usage: browser-harness feedback "what happened" [--category bug|docs|missing|other]'
+FEEDBACK_USAGE = 'usage: paddock feedback "what happened" [--category bug|docs|missing|other]'
 
 
 def run_feedback_cli(argv: list[str]) -> int:

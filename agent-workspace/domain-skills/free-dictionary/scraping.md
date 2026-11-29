@@ -138,7 +138,7 @@ curl with a truthful User-Agent got HTTP 200; the same JSON as block 1.
 
 ```bash
 W=serendipity
-curl -sS --fail -A "browser-harness-skill/1.0 (curl)" "https://api.dictionaryapi.dev/api/v2/entries/en/$W" | python3 -c '
+curl -sS --fail -A "paddock-skill/1.0 (curl)" "https://api.dictionaryapi.dev/api/v2/entries/en/$W" | python3 -c '
 import json, sys
 for e in json.load(sys.stdin):
     ipa = e.get("phonetic") or next((p["text"] for p in e["phonetics"] if p.get("text")), None)

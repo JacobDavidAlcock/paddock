@@ -611,7 +611,7 @@ The endpoint is a public API, so plain HTTP with a truthful User-Agent works too
 import json, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://public.api.bsky.app/xrpc/"
-UA = "browser-harness-skill/1.0 (Python urllib)"   # truthful client UA
+UA = "paddock-skill/1.0 (Python urllib)"   # truthful client UA
 PAUSE, MAX_WAIT = 0.5, 120
 
 def xrpc(method, params, tries=4):

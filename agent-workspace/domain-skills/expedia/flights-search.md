@@ -1,6 +1,6 @@
 # Expedia.ca — Flight Search Automation
 
-Field-tested 2026-05-22 using browser-harness + Mac Chrome CDP with
+Field-tested 2026-05-22 using paddock + Mac Chrome CDP with
 residential Canadian ISP IP.
 
 ---
@@ -39,7 +39,7 @@ URL parameters:
 - `sort` — `price:a` (ascending), `price:d` (descending),
             `duration:a`, `departure:a`, `arrival:a`
 
-### Navigation in browser-harness
+### Navigation in paddock
 
 Open the search in a task tab. The pre-filled URL loads results directly; no Search button click is needed:
 
@@ -147,7 +147,7 @@ After search, the page shows a list of flight combinations.
 
 Each flight option is a card. Selectors in the URL-preload results page:
 - `div[data-stid*="listing"]` — **primary working selector** with
-  browser-harness
+  paddock
 
 Selectors for the form-submitted results page:
 - `div[data-testid="listing"]`
@@ -155,7 +155,7 @@ Selectors for the form-submitted results page:
 
 ### Extracting flight data from cards
 
-Using browser-harness `js()` with the URL-preload approach (up to 200
+Using paddock `js()` with the URL-preload approach (up to 200
 listings):
 
 ```python

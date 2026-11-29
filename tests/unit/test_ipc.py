@@ -1,6 +1,6 @@
 import os, shutil, socket, tempfile, time
 
-from browser_harness import _ipc as ipc
+from paddock import _ipc as ipc
 
 
 import asyncio
@@ -16,34 +16,34 @@ def test_sweep_removes_only_old_sockets_nobody_listens_on(monkeypatch):
     socks = {}
     for name in ("dead", "fresh-dead", "live"):
         socks[name] = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        socks[name].bind(f"{runtime}/bu-{name}.sock")
+        socks[name].bind(f"{runtime}/pd-{name}.sock")
     socks["live"].listen()
     socks["dead"].close()
     socks["fresh-dead"].close()
     old = time.time() - 120
     for name in ("dead", "live"):
-        os.utime(f"{runtime}/bu-{name}.sock", (old, old))
+        os.utime(f"{runtime}/pd-{name}.sock", (old, old))
     try:
         ipc.sweep_dead_endpoints()
-        assert sorted(os.listdir(runtime)) == ["bu-fresh-dead.sock", "bu-live.sock"]
+        assert sorted(os.listdir(runtime)) == ["pd-fresh-dead.sock", "pd-live.sock"]
     finally:
         socks["live"].close()
         shutil.rmtree(runtime)
 
 import pytest
 
-from browser_harness import daemon
+from paddock import daemon
 
 
 def test_daemons_sharing_a_runtime_dir_never_share_files(monkeypatch):
-    """BH_RUNTIME_DIR used to give every daemon the same bu.sock/bu.pid/bu.log
-    unless BH_RUNTIME_DIR_SHARED=1 was also set, so parallel daemons cross-wired."""
-    monkeypatch.setattr(ipc, "BH_RUNTIME_DIR", "/tmp/bh")
-    monkeypatch.setattr(ipc, "BH_TMP_DIR", "/tmp/bh")
+    """PD_RUNTIME_DIR used to give every daemon the same bu.sock/bu.pid/bu.log
+    unless PD_RUNTIME_DIR_SHARED=1 was also set, so parallel daemons cross-wired."""
+    monkeypatch.setattr(ipc, "PD_RUNTIME_DIR", "/tmp/bh")
+    monkeypatch.setattr(ipc, "PD_TMP_DIR", "/tmp/bh")
 
     for path in (ipc._sock_path, ipc.pid_path, ipc.log_path, ipc.port_path):
         assert path("a") != path("b")
-        assert path("a").name.startswith("bu-a.")
+        assert path("a").name.startswith("pd-a.")
 
 
 @pytest.fixture
@@ -136,7 +136,7 @@ def test_too_long_socket_path_names_the_fix(short_runtime, monkeypatch):
     async def handler(reader, writer):
         writer.close()
 
-    with pytest.raises(RuntimeError, match="BH_RUNTIME_DIR"):
+    with pytest.raises(RuntimeError, match="PD_RUNTIME_DIR"):
         asyncio.run(ipc.serve("x", handler))
 
 

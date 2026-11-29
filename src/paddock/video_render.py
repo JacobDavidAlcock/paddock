@@ -101,11 +101,11 @@ def serve(recording: Path):
 
 
 def _harness_command() -> list[str]:
-    return [sys.executable, "-m", "browser_harness.run"]
+    return [sys.executable, "-m", "paddock.run"]
 
 
 def run_harness(code: str, timeout: float = 60) -> dict:
-    env = {**os.environ, "BH_RECORD": "0"}
+    env = {**os.environ, "PD_RECORD": "0"}
     proc = subprocess.run(
         _harness_command(),
         input=code,

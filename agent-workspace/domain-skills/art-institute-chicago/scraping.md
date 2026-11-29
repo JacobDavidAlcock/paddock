@@ -32,7 +32,7 @@ WORKS = [
 ]
 API = "https://api.artic.edu/api/v1/"
 FIELDS = "id,title,artist_title,artist_display,date_display,main_reference_number,is_on_view,gallery_title,gallery_id,on_loan_display,updated_at,timestamp"
-AIC_UA = "browser-harness domain skill (https://github.com/browser-use/browser-harness)"  # courtesy header the API docs ask for
+AIC_UA = "paddock domain skill (https://github.com/browser-use/browser-harness)"  # courtesy header the API docs ask for
 PAUSE = 1.0  # docs: no more than one request per second; anonymous limit is 60 per minute
 
 def on_api_tab():
@@ -132,7 +132,7 @@ rate limit left this minute: 48
 `query[...]` takes an Elasticsearch query as GET parameters: `match_phrase` on `title` plus `match` on `artist_title` returns only real matches, so `pagination.total` is meaningful. The phrase match is stemmed ("water lilies" also hits "Water Lily Pond").
 
 ```bash
-UA='AIC-User-Agent: browser-harness domain skill (https://github.com/browser-use/browser-harness)'
+UA='AIC-User-Agent: paddock domain skill (https://github.com/browser-use/browser-harness)'
 API=https://api.artic.edu/api/v1
 # Elasticsearch filter instead of q=: only works whose title has the phrase AND whose artist matches
 curl -sS --fail -G -H "$UA" "$API/artworks/search" \

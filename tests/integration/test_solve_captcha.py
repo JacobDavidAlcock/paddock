@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from browser_harness import admin, auth, helpers
+from paddock import admin, auth, helpers
 
 DEMO = "https://www.google.com/recaptcha/api2/demo"
 TOKEN_JS = "document.getElementById('g-recaptcha-response').value.length"
@@ -20,7 +20,7 @@ def _open(url):
 
 
 def test_solve_captcha_on_a_cloud_browser(monkeypatch):
-    monkeypatch.setenv("BH_OPEN_LIVE_URL", "0")
+    monkeypatch.setenv("PD_OPEN_LIVE_URL", "0")
     name = f"captcha{os.getpid()}"
     monkeypatch.setattr(helpers, "NAME", name)
     browser = admin.start_remote_daemon(name, timeout=5)

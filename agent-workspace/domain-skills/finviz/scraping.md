@@ -315,7 +315,7 @@ saved <tempdir>/finviz_presets.json
 
 ## Gotchas
 
-- CDP calls on Finviz sometimes exceed browser-harness's 5 s daemon timeout while ads load. The helpers retry (`js_retry`) and treat a timed-out `Page.navigate` as still running. With several Finviz tabs left open the cloud browser stopped answering ("required daemon ... is unhealthy: timed out") and had to be restarted; after closing the tab in `finally`, 6 consecutive runs of the two blocks above completed (25 to 39 s each).
+- CDP calls on Finviz sometimes exceed paddock's 5 s daemon timeout while ads load. The helpers retry (`js_retry`) and treat a timed-out `Page.navigate` as still running. With several Finviz tabs left open the cloud browser stopped answering ("required daemon ... is unhealthy: timed out") and had to be restarted; after closing the tab in `finally`, 6 consecutive runs of the two blocks above completed (25 to 39 s each).
 - `ta_topgainers` rows come in descending `change_pct` order (20 of 20 rows checked across 2 pages).
 - `ta_unusualvolume` reported `totalCount` 200 on 2026-10-31.
 - `/screener?v=340&s=ta_topgainers` redirects to `/screener/stocks?v=340&s=ta_topgainers`; robots.txt allows the same 35 presets under both paths. The helper requests the `/screener/stocks` form directly and refuses to read a page whose final URL differs from the one requested.

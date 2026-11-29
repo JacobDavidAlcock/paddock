@@ -1,7 +1,7 @@
 """Browser control via CDP.
 
 Core helpers live here. Agent-editable helpers live in
-BH_AGENT_WORKSPACE/agent_helpers.py.
+PD_AGENT_WORKSPACE/agent_helpers.py.
 """
 import base64, importlib.util, json, math, mimetypes, os, sys, time, urllib.request
 from pathlib import Path
@@ -36,7 +36,7 @@ def _load_env_file(p):
 
 _load_env()
 
-NAME = os.environ.get("BU_NAME", "default")
+NAME = os.environ.get("PD_NAME", "default")
 SOCK = ipc.sock_addr(NAME)
 OWNER = ipc.owner()  # each owner drives only its own tabs
 INTERNAL = ("chrome://", "chrome-untrusted://", "devtools://", "chrome-extension://", "about:")
@@ -54,9 +54,9 @@ def _env_seconds(name, default):
 
 # Page.navigate answers only once the navigation commits, and evaluate waits on
 # the page's JS, so over a slow remote browser these need far more than an
-# ordinary round trip. BH_IPC_TIMEOUT (seconds) overrides this budget only;
+# ordinary round trip. PD_IPC_TIMEOUT (seconds) overrides this budget only;
 # every other call keeps the short default so a hung daemon still fails fast.
-SLOW_IPC_RESPONSE_TIMEOUT_SECONDS = _env_seconds("BH_IPC_TIMEOUT", 30.0)
+SLOW_IPC_RESPONSE_TIMEOUT_SECONDS = _env_seconds("PD_IPC_TIMEOUT", 30.0)
 SLOW_CDP_METHODS = {"Page.navigate", "Page.reload", "Runtime.evaluate", "Runtime.callFunctionOn"}
 # Cloud screenshots routinely take longer than ordinary CDP round trips. Keep
 # their IPC socket alive within the caller's existing 90-second process budget.
@@ -107,21 +107,21 @@ def drain_events():  return _send({"meta": "drain_events"})["events"]
 
 
 def _shares_parents_owner():
-    """A sub-agent inherits its parent's session id, so without BH_OWNER it is its parent's owner."""
-    return not os.environ.get("BH_OWNER") and os.environ.get("CLAUDE_CODE_CHILD_SESSION") == "1"
+    """A sub-agent inherits its parent's session id, so without PD_OWNER it is its parent's owner."""
+    return not os.environ.get("PD_OWNER") and os.environ.get("CLAUDE_CODE_CHILD_SESSION") == "1"
 
 
 def _refuse_for_shared_owner(what):
     if _shares_parents_owner():
-        raise RuntimeError(f"owner-shared: {what} refused, because a sub-agent without BH_OWNER would act on its "
-                           "parent's tabs. Nothing was sent. Set BH_OWNER=<name> for this agent and retry.")
+        raise RuntimeError(f"owner-shared: {what} refused, because a sub-agent without PD_OWNER would act on its "
+                           "parent's tabs. Nothing was sent. Set PD_OWNER=<name> for this agent and retry.")
 
 
 def _warn_shared_owner():
-    """A sub-agent inherits its parent's session id, so without BH_OWNER it drives its parent's
+    """A sub-agent inherits its parent's session id, so without PD_OWNER it drives its parent's
     tabs. Said on every call: siblings share the id, so "once" would reach only one of them."""
     if _shares_parents_owner():
-        print("browser-harness: sub-agent without BH_OWNER shares its parent's tabs; prefix commands with BH_OWNER=<name>", file=sys.stderr)
+        print("paddock: sub-agent without PD_OWNER shares its parent's tabs; prefix commands with PD_OWNER=<name>", file=sys.stderr)
 
 
 def _js_snippet(expression, limit=160):
@@ -195,7 +195,7 @@ def _is_illegal_return_error(exc):
 # --- navigation / page ---
 def goto_url(url):
     r = cdp("Page.navigate", url=url)
-    if os.environ.get("BH_DOMAIN_SKILLS") != "1":
+    if os.environ.get("PD_DOMAIN_SKILLS") != "1":
         return r
     d = (AGENT_WORKSPACE / "domain-skills" / (urlparse(url).hostname or "").removeprefix("www.").split(".")[0])
     return {**r, "domain_skills": sorted(p.name for p in d.rglob("*.md"))[:10]} if d.is_dir() else r
@@ -232,7 +232,7 @@ def page_info():
 _debug_click_counter = 0
 
 def click_at_xy(x, y, button="left", clicks=1):
-    if os.environ.get("BH_DEBUG_CLICKS"):
+    if os.environ.get("PD_DEBUG_CLICKS"):
         global _debug_click_counter
         try:
             from PIL import Image, ImageDraw
@@ -453,8 +453,8 @@ def list_browsers():
 
 def use_browser(name):
     """Send the rest of THIS call's commands to the running browser `name` (see
-    list_browsers()). It does not last: the next `browser-harness` call is back on
-    BU_NAME, so use `BU_NAME=<name> browser-harness` for later calls. An unknown name
+    list_browsers()). It does not last: the next `paddock` call is back on
+    PD_NAME, so use `PD_NAME=<name> paddock` for later calls. An unknown name
     fails with browser-not-found; it never falls back to another browser."""
     global NAME
     from .admin import _ping
@@ -545,8 +545,8 @@ def solve_captcha(start_timeout=20.0, timeout=75.0):
     began, since, caller = time.monotonic(), time.time(), os.urandom(8).hex()
     def out(solved, detail, **extra):
         return {"solved": solved, "detail": detail, "seconds": round(time.monotonic() - began, 1), **extra}
-    if os.environ.get("BU_CAPTCHA_SOLVER") == "off":  # the daemon refuses too, for callers without this env
-        return out(False, "solver unavailable: BU_CAPTCHA_SOLVER=off turned it off; handle the captcha yourself")
+    if os.environ.get("PD_CAPTCHA_SOLVER") == "off":  # the daemon refuses too, for callers without this env
+        return out(False, "solver unavailable: PD_CAPTCHA_SOLVER=off turned it off; handle the captcha yourself")
     try:  # up to three 2 s CDP calls
         _send({"meta": "captcha", "op": "enable", "caller": caller, "lease": timeout + 5}, response_timeout=10)
     except Exception as e:
@@ -829,7 +829,7 @@ def _load_agent_helpers():
     p = AGENT_WORKSPACE / "agent_helpers.py"
     if not p.exists():
         return
-    spec = importlib.util.spec_from_file_location("browser_harness_agent_helpers", p)
+    spec = importlib.util.spec_from_file_location("paddock_agent_helpers", p)
     if not spec or not spec.loader:
         return
     module = importlib.util.module_from_spec(spec)

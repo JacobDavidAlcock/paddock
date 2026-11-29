@@ -146,7 +146,7 @@ Python standard library only, truthful User-Agent, serial at 0.5 s spacing.
 import json, time, urllib.error, urllib.parse, urllib.request
 
 SHIPS = ["Millennium Falcon", "Death Star", "CR90 corvette", "X-wing", "millenium"]  # last one is misspelled on purpose
-UA = {"User-Agent": "browser-harness-skill/1.0 (Python urllib)"}
+UA = {"User-Agent": "paddock-skill/1.0 (Python urllib)"}
 API = "https://swapi.dev/api/"
 
 def get(url):

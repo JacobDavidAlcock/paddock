@@ -4,7 +4,7 @@ __pycache__/
 .env
 uv.lock
 *.egg-info/
-.browser-harness-dev/
+.paddock-dev/
 build/
 dist/
 .idea/

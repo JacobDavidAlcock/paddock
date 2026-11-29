@@ -3,7 +3,7 @@ requires = ["setuptools==84.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "browser-harness"
+name = "paddock"
 version = "0.1.15"
 description = "The simplest, thinnest, and most powerful harness to control your real browser with your agent."
 readme = "README.md"
@@ -32,8 +32,8 @@ dependencies = [
 mcp = ["mcp==2.1.1"]
 
 [project.scripts]
-browser-harness = "browser_harness.run:main"
-browser-harness-mcp = "browser_harness.mcp_cli:main"
+paddock = "paddock.run:main"
+paddock-mcp = "paddock.mcp_cli:main"
 
 [project.urls]
 Homepage = "https://github.com/browser-use/browser-harness"
@@ -48,7 +48,7 @@ py-modules = ["mcp_server"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-browser_harness = ["SKILL.md", "video-template.html"]
+paddock = ["SKILL.md", "video-template.html"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

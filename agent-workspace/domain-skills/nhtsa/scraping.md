@@ -198,7 +198,7 @@ from datetime import datetime
 
 VINS = ["1HGCM82633A004352", "1FTFW1ET9DFC10312", "1GCVKREC6EZ123456", "1HGCM82633A004353"]  # last one: bad check digit
 
-UA = {"User-Agent": "browser-harness-skill/1.0 (Python urllib)"}
+UA = {"User-Agent": "paddock-skill/1.0 (Python urllib)"}
 VPIC = "https://vpic.nhtsa.dot.gov/api/vehicles/"
 API = "https://api.nhtsa.gov/"
 PAUSE = 0.5  # seconds between calls; keep calls serial

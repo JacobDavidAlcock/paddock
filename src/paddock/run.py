@@ -15,7 +15,7 @@ from . import _ipc
 
 
 def _alias_named_local_daemon_to_owner():
-    """`BU_NAME=<x>` on the local Chrome, with no daemon of that name, means owner x
+    """`PD_NAME=<x>` on the local Chrome, with no daemon of that name, means owner x
     on the shared daemon instead of a second browser connection.
 
     Agents invent per-job names (`gmail1375`) to isolate work. On the local Chrome
@@ -24,30 +24,30 @@ def _alias_named_local_daemon_to_owner():
     named daemons = 3 dialogs, measured). Remote and CDP daemons keep their names:
     a live daemon of that name, a name whose remote browser ended (it fails closed
     with remote-browser-ended instead of falling back to local Chrome),
-    BU_CDP_URL/BU_CDP_WS, BH_REQUIRE_EXISTING_DAEMON=1 or BH_NAMED_LOCAL_DAEMON=1
-    leaves BU_NAME alone. Runs before the modules that read BU_NAME at import, so
+    PD_CDP_URL/PD_CDP_WS, PD_REQUIRE_EXISTING_DAEMON=1 or PD_NAMED_LOCAL_DAEMON=1
+    leaves PD_NAME alone. Runs before the modules that read PD_NAME at import, so
     it is silent: _print_owner_alias() says it when a script runs, under the CLI's
     name (help, doctor and a host that imports this module print nothing)."""
     global _owner_alias
-    name = os.environ.get("BU_NAME")
+    name = os.environ.get("PD_NAME")
     if not name or name == "default":
         return False
-    if (os.environ.get("BU_CDP_URL") or os.environ.get("BU_CDP_WS")
-            or os.environ.get("BH_REQUIRE_EXISTING_DAEMON") == "1"
-            or os.environ.get("BH_NAMED_LOCAL_DAEMON") == "1"):
+    if (os.environ.get("PD_CDP_URL") or os.environ.get("PD_CDP_WS")
+            or os.environ.get("PD_REQUIRE_EXISTING_DAEMON") == "1"
+            or os.environ.get("PD_NAMED_LOCAL_DAEMON") == "1"):
         return False
     try:
         if _ipc.ping(name, timeout=0.5) or _ipc.read_remote_marker(name) is not None:
             return False
     except Exception:
         return False
-    os.environ.setdefault("BH_OWNER", name)
-    os.environ["BU_NAME"] = "default"
+    os.environ.setdefault("PD_OWNER", name)
+    os.environ["PD_NAME"] = "default"
     _owner_alias = name
     return True
 
 
-_owner_alias = None  # the BU_NAME that became an owner, for the notice when a script runs
+_owner_alias = None  # the PD_NAME that became an owner, for the notice when a script runs
 _alias_named_local_daemon_to_owner()
 
 from .admin import (
@@ -75,12 +75,12 @@ from .helpers import captcha_note as _captcha_note  # private name: not traced a
 from .naming import cli_name as _cli_name, named as _named
 from .helpers import _warn_shared_owner
 
-HELP = """Browser Harness
+HELP = """Paddock
 
 Read SKILL.md for the default workflow and examples.
 
 Typical usage:
-  browser-harness <<'PY'
+  paddock <<'PY'
   new_tab("https://example.com")
   print(page_info())
   PY
@@ -88,34 +88,34 @@ Typical usage:
 Helpers are pre-imported. The daemon auto-starts and connects to the running browser.
 
 Commands:
-  browser-harness --version        print the installed version
-  browser-harness --doctor         diagnose install, daemon, and browser state
-  browser-harness doctor           same as --doctor
-  browser-harness doctor --json [--require-existing-daemon]
+  paddock --version        print the installed version
+  paddock --doctor         diagnose install, daemon, and browser state
+  paddock doctor           same as --doctor
+  paddock doctor --json [--require-existing-daemon]
                                     print machine-readable runtime health
-  browser-harness doctor --fix-snap   print how to fix Snap Chromium blocking CDP (Linux)
-  browser-harness mac-approve         approve Chrome's macOS remote debugging sheet
-  browser-harness auth login          sign in to Browser Use Cloud for cloud browsers
-  browser-harness auth login --device-code   sign in from SSH/headless environments
-  browser-harness auth status         show Browser Use Cloud auth state
-  browser-harness auth logout         remove stored Browser Use Cloud auth
-  browser-harness skill               print the browser-harness skill text
-  browser-harness recordings          show recording status and recent sessions
-  browser-harness recordings --latest   print the newest recording directory
-  browser-harness recordings enable   save browser actions locally by default
-  browser-harness recordings disable  stop saving browser actions by default
-  browser-harness video init <recording>      prepare a recording for editing
-  browser-harness video review <recording>    compile and review the video
-  browser-harness video export <recording> --reviewed   export a verified MP4
-  browser-harness telemetry status    show anonymous telemetry opt-out state
-  browser-harness feedback "what happened" [--category bug|docs|missing|other]
+  paddock doctor --fix-snap   print how to fix Snap Chromium blocking CDP (Linux)
+  paddock mac-approve         approve Chrome's macOS remote debugging sheet
+  paddock auth login          sign in to Browser Use Cloud for cloud browsers
+  paddock auth login --device-code   sign in from SSH/headless environments
+  paddock auth status         show Browser Use Cloud auth state
+  paddock auth logout         remove stored Browser Use Cloud auth
+  paddock skill               print the paddock skill text
+  paddock recordings          show recording status and recent sessions
+  paddock recordings --latest   print the newest recording directory
+  paddock recordings enable   save browser actions locally by default
+  paddock recordings disable  stop saving browser actions by default
+  paddock video init <recording>      prepare a recording for editing
+  paddock video review <recording>    compile and review the video
+  paddock video export <recording> --reviewed   export a verified MP4
+  paddock telemetry status    show anonymous telemetry opt-out state
+  paddock feedback "what happened" [--category bug|docs|missing|other]
                                     tell the Browser Use team what broke or could be better
-  browser-harness --update [-y]    pull the latest version (agents: pass -y)
-  browser-harness --reload         stop the daemon so next call picks up code changes
+  paddock --update [-y]    pull the latest version (agents: pass -y)
+  paddock --reload         stop the daemon so next call picks up code changes
 """
 
 USAGE = """Usage:
-  browser-harness <<'PY'
+  paddock <<'PY'
   print(page_info())
   PY
 """
@@ -136,13 +136,13 @@ def _local_chrome_listening():
     return False
 
 
-# BU_CDP_URL / BU_CDP_WS are documented to override local Chrome discovery
+# PD_CDP_URL / PD_CDP_WS are documented to override local Chrome discovery
 # (install.md:58-59), so they must also block cloud auto-bootstrap. Without this
-# guard, start_remote_daemon() in admin.py overwrites BU_CDP_WS in the daemon
+# guard, start_remote_daemon() in admin.py overwrites PD_CDP_WS in the daemon
 # env with a cloud WebSocket URL, silently replacing the user's explicit endpoint
 # *and* billing them for a cloud browser they never asked for.
 def _explicit_cdp_configured():
-    return bool(os.environ.get("BU_CDP_URL") or os.environ.get("BU_CDP_WS"))
+    return bool(os.environ.get("PD_CDP_URL") or os.environ.get("PD_CDP_WS"))
 
 
 def _cloud_auth_configured():
@@ -162,13 +162,13 @@ def _print_captcha_note():
 
 def _print_owner_alias():
     if _owner_alias:
-        print(f"{_cli_name()}: BU_NAME={_owner_alias} has no browser of its own; using the shared local Chrome as owner {os.environ.get('BH_OWNER') or _owner_alias!r} (no extra Allow prompt). Set BH_NAMED_LOCAL_DAEMON=1 for a separate connection.", file=sys.stderr)
+        print(f"{_cli_name()}: PD_NAME={_owner_alias} has no browser of its own; using the shared local Chrome as owner {os.environ.get('PD_OWNER') or _owner_alias!r} (no extra Allow prompt). Set PD_NAMED_LOCAL_DAEMON=1 for a separate connection.", file=sys.stderr)
 
 
 def _print_skill():
     from importlib import resources
     # SKILL.md is UTF-8 (contains emoji); locale-codec read crashes on gbk Windows
-    print(resources.files("browser_harness").joinpath("SKILL.md").read_text(encoding="utf-8"), end="")
+    print(resources.files("paddock").joinpath("SKILL.md").read_text(encoding="utf-8"), end="")
 
 
 def _telemetry_command(args):
@@ -299,10 +299,10 @@ def _telemetry_browser(task):
 
 
 def main(prog=None):
-    """The CLI. prog: the command name a wrapping CLI prints in help, usage and hints (sets BH_CLI_NAME)."""
+    """The CLI. prog: the command name a wrapping CLI prints in help, usage and hints (sets PD_CLI_NAME)."""
     global _helper_call_count
     if prog:
-        os.environ["BH_CLI_NAME"] = prog  # env, so subcommands and the daemon it spawns say the same name
+        os.environ["PD_CLI_NAME"] = prog  # env, so subcommands and the daemon it spawns say the same name
     args = sys.argv[1:]
     if args and args[0] == "telemetry":
         sys.exit(telemetry.run_telemetry_cli(args[1:]))
@@ -434,7 +434,7 @@ def _run(args):
         print("daemon stopped — will restart fresh on next call")
         return
     if args and args[0] == "--debug-clicks":
-        os.environ["BH_DEBUG_CLICKS"] = "1"
+        os.environ["PD_DEBUG_CLICKS"] = "1"
         args = args[1:]
     if not args and not sys.stdin.isatty():
         code = sys.stdin.read()
@@ -443,14 +443,14 @@ def _run(args):
     else:
         sys.exit(_named(USAGE))
     print_update_banner()
-    # Auto-bootstrap a cloud browser is opt-in via BU_AUTOSPAWN — BROWSER_USE_API_KEY alone
+    # Auto-bootstrap a cloud browser is opt-in via PD_AUTOSPAWN — BROWSER_USE_API_KEY alone
     # is not enough, since the key is commonly set for unrelated reasons (profile sync,
-    # cloud API calls, parent agents managing their own session). An explicit BU_CDP_URL
-    # or BU_CDP_WS also blocks the spawn so we honour the precedence install.md promises.
+    # cloud API calls, parent agents managing their own session). An explicit PD_CDP_URL
+    # or PD_CDP_WS also blocks the spawn so we honour the precedence install.md promises.
     cloud_admin = code.lstrip().startswith(("start_remote_daemon(", "stop_remote_daemon("))
     if not cloud_admin:  # a cloud start or stop uses no local Chrome: no owner notice either
         _print_owner_alias()
-        require_existing = os.environ.get("BH_REQUIRE_EXISTING_DAEMON") == "1"
+        require_existing = os.environ.get("PD_REQUIRE_EXISTING_DAEMON") == "1"
         try:
             if require_existing:
                 require_existing_daemon()
@@ -460,7 +460,7 @@ def _run(args):
                     and not _local_chrome_listening()
                     and not _explicit_cdp_configured()
                     and _cloud_auth_configured()
-                    and os.environ.get("BU_AUTOSPAWN")
+                    and os.environ.get("PD_AUTOSPAWN")
                 ):
                     start_remote_daemon(NAME)
                 ensure_daemon()

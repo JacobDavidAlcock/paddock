@@ -26,7 +26,7 @@ import html, re, time, urllib.error, urllib.parse, urllib.request
 from email.utils import parsedate_to_datetime
 
 KEYWORDS = ["lawn", "mowers"]   # words that must all appear in the category URL path
-UA = "browser-harness-domain-skill/1.0 (+https://github.com/browser-use/browser-harness)"   # truthful client UA
+UA = "paddock-domain-skill/1.0 (+https://github.com/browser-use/browser-harness)"   # truthful client UA
 MAX_WAIT = 120                  # longest backoff / Retry-After sleep in seconds; a longer ask stops the run
 
 def retry_after_seconds(value, default):
@@ -134,7 +134,7 @@ from email.utils import parsedate_to_datetime
 CATEGORY = "https://www.homedepot.com/b/Outdoors-Outdoor-Power-Equipment-Lawn-Mowers/N-5yc1vZc5ar"   # from block 1, no query string
 MAX_PAGES = 3             # safety cap; the run prints when it stops because of it
 MAX_WAIT = 120            # longest backoff / Retry-After sleep in seconds; a longer ask stops the run
-UA = "browser-harness-domain-skill/1.0 (+https://github.com/browser-use/browser-harness)"   # robots.txt fetch only
+UA = "paddock-domain-skill/1.0 (+https://github.com/browser-use/browser-harness)"   # robots.txt fetch only
 
 # Record the page's own searchModel GraphQL responses before any page script runs.
 HOOK = """
@@ -476,7 +476,7 @@ store 4158 Hilltown | nearby: [('Montgomeryville', '4104'), ('Warrington', '4143
 import json, re, time, urllib.error, urllib.parse, urllib.request
 
 ITEM_ID = "320326875"   # the digits at the end of any /p/ URL, or item_id from the block 2 rows
-UA = "browser-harness-domain-skill/1.0 (+https://github.com/browser-use/browser-harness)"   # robots.txt fetch only
+UA = "paddock-domain-skill/1.0 (+https://github.com/browser-use/browser-harness)"   # robots.txt fetch only
 
 # Record the product page's own GraphQL call (request + response) before page scripts run.
 HOOK = """

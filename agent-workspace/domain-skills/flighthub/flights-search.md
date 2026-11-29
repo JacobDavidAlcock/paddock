@@ -1,6 +1,6 @@
 # FlightHub.com — Flight Search Automation
 
-Field-tested 2026-05-22 using browser-harness + Mac Chrome CDP.
+Field-tested 2026-05-22 using paddock + Mac Chrome CDP.
 No anti-bot protections encountered beyond standard Cloudflare JS challenge
 (handled automatically by a real browser session).
 

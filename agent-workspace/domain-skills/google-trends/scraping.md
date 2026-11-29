@@ -16,7 +16,7 @@ robots.txt (fetched 2026-11-01) has one `User-agent: *` group with only `Disallo
 
 ### 1. RSS feed: 10 newest trends with news, per country (plain HTTP)
 
-Self-contained; runs in plain `python3` or in `browser-harness` (no browser used). Default urllib user agent.
+Self-contained; runs in plain `python3` or in `paddock` (no browser used). Default urllib user agent.
 
 ```python
 import json, re, time, urllib.error, urllib.request
@@ -285,7 +285,7 @@ saved <tempdir>/google_trends_now.json
 
 ### 3. Same data without a browser (plain HTTP)
 
-The server-rendered HTML carries the same `ds:0` script. Self-contained; plain `python3` or `browser-harness`.
+The server-rendered HTML carries the same `ds:0` script. Self-contained; plain `python3` or `paddock`.
 
 ```python
 import json, re, time, urllib.request

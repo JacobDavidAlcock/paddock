@@ -4,14 +4,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from browser_harness import telemetry
+from paddock import telemetry
 
 REAL_POST_DETACHED = telemetry.post_detached  # conftest swaps it for a no-op; here Popen is faked instead
 
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
-    monkeypatch.setenv("BH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PD_CONFIG_DIR", str(tmp_path))
     for name in telemetry.DISABLE_ENVS:
         monkeypatch.delenv(name, raising=False)
     popen = []
@@ -41,9 +41,9 @@ def test_sink_enabled_gate_is_anded_with_harness_opt_outs(monkeypatch):
     assert sent == []
 
     telemetry.set_sink(sent.append, enabled=lambda: True)
-    monkeypatch.setenv("BH_TELEMETRY", "0")
+    monkeypatch.setenv("PD_TELEMETRY", "0")
     assert telemetry.is_enabled() is False  # the harness opt-out still wins
-    monkeypatch.delenv("BH_TELEMETRY")
+    monkeypatch.delenv("PD_TELEMETRY")
     telemetry.capture("x")
     assert [p["event"] for p in sent] == ["x"]
 
@@ -77,7 +77,7 @@ CDP_URLS = [
 ]
 
 
-@pytest.mark.parametrize("env", ["BU_CDP_WS", "BU_CDP_URL"])
+@pytest.mark.parametrize("env", ["PD_CDP_WS", "PD_CDP_URL"])
 @pytest.mark.parametrize("url,kind", CDP_URLS)
 def test_cli_event_sends_the_cdp_kind_never_its_host_ip_or_port(monkeypatch, env, url, kind):
     jobs = []
@@ -87,8 +87,8 @@ def test_cli_event_sends_the_cdp_kind_never_its_host_ip_or_port(monkeypatch, env
             self.stdin = MagicMock()
             self.stdin.write = lambda data: jobs.append(json.loads(data))
 
-    monkeypatch.delenv("BU_CDP_WS", raising=False)
-    monkeypatch.delenv("BU_CDP_URL", raising=False)
+    monkeypatch.delenv("PD_CDP_WS", raising=False)
+    monkeypatch.delenv("PD_CDP_URL", raising=False)
     monkeypatch.setenv(env, url)
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
     telemetry.capture_cli_event(action="run", command="exec", browser="cdp", exit_code=0)
@@ -103,7 +103,7 @@ def test_cli_event_sends_the_cdp_kind_never_its_host_ip_or_port(monkeypatch, env
 def test_cli_event_has_no_cdp_kind_without_a_cdp_endpoint(monkeypatch):
     sent = []
     telemetry.set_sink(sent.append)
-    monkeypatch.delenv("BU_CDP_WS", raising=False)
-    monkeypatch.delenv("BU_CDP_URL", raising=False)
+    monkeypatch.delenv("PD_CDP_WS", raising=False)
+    monkeypatch.delenv("PD_CDP_URL", raising=False)
     telemetry.capture_cli_event(action="run", command="exec", browser="local", exit_code=0)
     assert sent[0]["properties"]["cdp_kind"] is None

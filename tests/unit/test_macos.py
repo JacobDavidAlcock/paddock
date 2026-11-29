@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from types import SimpleNamespace
 
-from browser_harness import macos
+from paddock import macos
 
 
 def _enable_chrome_toggle(monkeypatch):

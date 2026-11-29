@@ -35,7 +35,7 @@ import json, time, gzip, email.utils, urllib.request, urllib.error
 from datetime import datetime, timezone
 
 STORE = "https://www.deathwishcoffee.com"   # any Shopify storefront origin, no trailing slash
-UA = "browser-harness-skill-example"        # a truthful client UA; every Online Store store tested returned 200 to it
+UA = "paddock-skill-example"        # a truthful client UA; every Online Store store tested returned 200 to it
 CAP_MSG = "Page * Limit exceeds the 25000 limit."   # the 400 body seen at the cap; any other 400 raises
 
 def retry_delay(value, attempt):
@@ -167,7 +167,7 @@ Prices here are integer cents. `inventory_quantity` is present on some stores an
 import json, gzip, urllib.request, urllib.parse
 
 STORE = "https://colourpop.com"
-UA = "browser-harness-skill-example"
+UA = "paddock-skill-example"
 
 def get(url):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json", "Accept-Encoding": "gzip"})
@@ -207,7 +207,7 @@ Observed `inventory_quantity` values: ColourPop 3750, Death Wish 100, Allbirds 0
 import re, json, time, gzip, urllib.request, urllib.parse
 
 STORE = "https://kith.com"
-UA = "browser-harness-skill-example"
+UA = "paddock-skill-example"
 SAMPLE = 5   # raise for a full crawl; budget ~1 s per product
 
 def get(url, accept="application/xml"):
@@ -314,7 +314,7 @@ import json, re, time
 
 STORE = "https://www.gymshark.com"
 SAMPLE = 3   # product pages to visit; keep pacing >= 2 s per page
-UA = {"User-Agent": "browser-harness-skill-example"}   # a truthful client UA
+UA = {"User-Agent": "paddock-skill-example"}   # a truthful client UA
 
 def locs(xml):
     return [u.replace("&amp;", "&") for u in re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", xml)]
@@ -425,7 +425,7 @@ Extra in `/products/<handle>.js`: `price`, `price_min`, `price_max`, `compare_at
 - Error bodies are gzip-encoded when you send `Accept-Encoding: gzip`; decompress before reading the 400 cap message.
 - Not every 400 is the cap: `?page=abc` returned `400 {"errors":"expected String to be a Integer: page"}` on allbirds.com. Blocks 1 and 4 print the cap notice and stop only when the body contains `Page * Limit exceeds the 25000 limit.` and raise with the body for any other 400.
 - Unknown handles: `/products/<missing>.js` returns 404.
-- No browser User-Agent is needed: the truthful UA `browser-harness-skill-example` got 200 from every Online Store store and from both headless sitemaps. No 429 was observed (roughly 100 requests across 8 stores, paced 0.5-1 s apart), so keep that pace and honor `Retry-After` if one appears.
+- No browser User-Agent is needed: the truthful UA `paddock-skill-example` got 200 from every Online Store store and from both headless sitemaps. No 429 was observed (roughly 100 requests across 8 stores, paced 0.5-1 s apart), so keep that pace and honor `Retry-After` if one appears.
 - Prices are in the storefront's default currency (USD on every store tested; `window.Shopify.currency.active` shows it in the browser). The `.js` endpoint returns cents, the `.json` list returns decimal strings.
 - Headless store JSON-LD is per product page, so a full crawl costs one page load per product: fashionnova's product sitemap had 37,840 URLs, gymshark's 2,984. Budget time accordingly and pace at >= 2 s per page.
 - Gymshark's sitemap index also lists localized copies (`/es-US/sitemap_products_1.xml`); block 5 filters `xx-YY` locale paths to avoid duplicates.

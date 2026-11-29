@@ -220,7 +220,7 @@ import collections, json, time, urllib.error, urllib.parse, urllib.request
 
 KEYWORD, VERSION = "libwebp", "1.3.1"  # product as a person would type it, and the version they run
 
-UA = {"User-Agent": "browser-harness-skill/1.0 (Python urllib)"}
+UA = {"User-Agent": "paddock-skill/1.0 (Python urllib)"}
 BASE = "https://services.nvd.nist.gov/rest/json/"
 PAUSE = 6.5  # docs: 5 requests per rolling 30 s without an API key; keep calls serial
 

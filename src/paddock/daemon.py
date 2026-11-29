@@ -1,4 +1,4 @@
-"""CDP WS holder + IPC relay (Unix socket on POSIX, TCP loopback on Windows). One daemon per BU_NAME."""
+"""CDP WS holder + IPC relay (Unix socket on POSIX, TCP loopback on Windows). One daemon per PD_NAME."""
 import asyncio, json, os, platform, re, signal, socket, sys, time, urllib.error, urllib.request
 from urllib.parse import urlparse
 from collections import deque
@@ -31,7 +31,7 @@ def _load_env_file(p):
 
 _load_env()
 
-NAME = os.environ.get("BU_NAME", "default")
+NAME = os.environ.get("PD_NAME", "default")
 SOCK = ipc.sock_addr(NAME)
 LOG = str(ipc.log_path(NAME))
 PID = str(ipc.pid_path(NAME))
@@ -39,7 +39,7 @@ STATE = ipc.state_path(NAME)  # owner -> tabs, so tabs survive a daemon restart
 BUF = 500
 CAPTCHA_LOST_S = 150  # the solver gives up within 120 s: a solve open longer has no finish coming
 CAPTCHA_FRESH_S = 60  # a finish older than this when solve_captcha() starts belongs to an earlier challenge
-CAPTCHA_OFF = "BU_CAPTCHA_SOLVER=off turned it off; handle the captcha yourself"
+CAPTCHA_OFF = "PD_CAPTCHA_SOLVER=off turned it off; handle the captcha yourself"
 GUARDED = ("Target.attachToTarget", "Target.closeTarget", "Target.activateTarget")  # never on another owner's tab
 _MAC_PROFILES = (
     "Library/Application Support/Google/Chrome",
@@ -118,13 +118,13 @@ def profile_dirs(system=None):
 PROFILES = profile_dirs()
 INTERNAL = ("chrome://", "chrome-untrusted://", "devtools://", "chrome-extension://", "about:")
 BU_API = "https://api.browser-use.com/api/v3"
-REMOTE_ID = os.environ.get("BU_BROWSER_ID")
+REMOTE_ID = os.environ.get("PD_BROWSER_ID")
 _REMOTE_STOPPED = False
-BROWSER_KIND = "cloud" if REMOTE_ID else ("cdp" if (os.environ.get("BU_CDP_WS") or os.environ.get("BU_CDP_URL")) else "local")
-# BH_OWNS_BROWSER=1: whoever spawned this daemon launched its BU_CDP_WS/BU_CDP_URL
+BROWSER_KIND = "cloud" if REMOTE_ID else ("cdp" if (os.environ.get("PD_CDP_WS") or os.environ.get("PD_CDP_URL")) else "local")
+# PD_OWNS_BROWSER=1: whoever spawned this daemon launched its PD_CDP_WS/PD_CDP_URL
 # browser for it, so an idle exit closes that browser. Never applies to a
 # user's Chrome found through DevToolsActivePort (BROWSER_KIND "local").
-OWNS_BROWSER = BROWSER_KIND == "cdp" and os.environ.get("BH_OWNS_BROWSER", "").strip().lower() in {"1", "true", "yes", "on"}
+OWNS_BROWSER = BROWSER_KIND == "cdp" and os.environ.get("PD_OWNS_BROWSER", "").strip().lower() in {"1", "true", "yes", "on"}
 # Chrome 144+ shows a per-connection popup, and the connection that raised it is
 # the only thing keeping it on screen. There is deliberately no approval
 # deadline: expiry would drop the sheet and make a later attempt create another
@@ -141,9 +141,9 @@ EARLY_DENIAL_DELAY = 2.0
 # How long get_ws_url() keeps waiting for DevToolsActivePort before giving up
 NO_TOGGLE_GRACE = 3
 TOGGLE_BOOT_GRACE = 12
-OWNER_IDLE = float(os.environ.get("BH_OWNER_IDLE", 1800))  # seconds before an idle owner's tabs are released
-OWNER_FORGET = float(os.environ.get("BH_OWNER_FORGET", 86400))  # seconds before an idle owner's last tab is given back too
-IDLE_EXIT = float(os.environ.get("BH_IDLE_EXIT", 1800))  # seconds before an unused named local daemon exits (CDP: only if set)
+OWNER_IDLE = float(os.environ.get("PD_OWNER_IDLE", 1800))  # seconds before an idle owner's tabs are released
+OWNER_FORGET = float(os.environ.get("PD_OWNER_FORGET", 86400))  # seconds before an idle owner's last tab is given back too
+IDLE_EXIT = float(os.environ.get("PD_IDLE_EXIT", 1800))  # seconds before an unused named local daemon exits (CDP: only if set)
 SWEEP_EVERY = min(60, OWNER_IDLE, OWNER_FORGET, IDLE_EXIT)
 GONE = {  # why an owner lost a tab -> (typed error, what happened)
     "closed": ("tab-closed", "was closed"),
@@ -155,23 +155,23 @@ MARKS = {"deliverable": "\U0001F4CC", "handoff": "✋"}  # pin: stays for the pe
 
 def tab_marker_enabled():
     """Whether the cosmetic controlled-tab title marker should be added."""
-    return os.environ.get("BH_TAB_MARKER", "").strip().lower() not in {"0", "false", "no", "off"}
+    return os.environ.get("PD_TAB_MARKER", "").strip().lower() not in {"0", "false", "no", "off"}
 
 
 REQUEST_HOLD = 120.0  # > the longest client wait (60 s screenshot)
 
 
 def idle_timeout():
-    """BH_IDLE_TIMEOUT seconds (0 = off). Default: 30 min for a browser this
+    """PD_IDLE_TIMEOUT seconds (0 = off). Default: 30 min for a browser this
     daemon owns, off otherwise: a new daemon on a user's Chrome means another
     Allow popup, and other callers keep daemons attached on purpose."""
-    raw = os.environ.get("BH_IDLE_TIMEOUT", "").strip()
+    raw = os.environ.get("PD_IDLE_TIMEOUT", "").strip()
     if raw:
         try:
             seconds = float(raw)
             return seconds if 0 < seconds < float("inf") else 0.0  # NaN too
         except ValueError:
-            log(f"ignoring BH_IDLE_TIMEOUT={raw!r}: not a number of seconds")
+            log(f"ignoring PD_IDLE_TIMEOUT={raw!r}: not a number of seconds")
     return 1800.0 if OWNS_BROWSER else 0.0
 
 
@@ -334,9 +334,9 @@ def _ws_from_devtools_active_port(http_url: str) -> str | None:
 
 
 def get_ws_url():
-    if url := os.environ.get("BU_CDP_WS"):
+    if url := os.environ.get("PD_CDP_WS"):
         return url
-    if url := os.environ.get("BU_CDP_URL"):
+    if url := os.environ.get("PD_CDP_URL"):
         # HTTP DevTools endpoint (e.g. http://127.0.0.1:9333) — resolve to ws via /json/version.
         # Use this for a dedicated automation Chrome on a non-default profile, which avoids the
         # M144 "Allow remote debugging" dialog and the M136 default-profile lockdown.
@@ -359,7 +359,7 @@ def get_ws_url():
         hint = "is the dedicated automation Chrome running? Launch it with --remote-debugging-port=<port> --user-data-dir=<dedicated dir>"
         if platform.system() == "Windows":
             hint += "; on Windows also check that a firewall/antivirus isn't blocking localhost connections"
-        raise RuntimeError(f"BU_CDP_URL={url} unreachable after 30s: {last_err} -- {hint}")
+        raise RuntimeError(f"PD_CDP_URL={url} unreachable after 30s: {last_err} -- {hint}")
     deadline = time.time() + 30
     next_liveness_check = 0.0
     while time.time() < deadline:
@@ -411,7 +411,7 @@ def get_ws_url():
             continue
     if remote_debugging_user_enabled() is False:
         raise RuntimeError('remote debugging is turned off for this browser instance — enable chrome://inspect/#remote-debugging (tick "Allow remote debugging for this browser instance")')
-    raise RuntimeError(f"DevToolsActivePort not found in {[str(p) for p in PROFILES]} — enable chrome://inspect/#remote-debugging, or set BU_CDP_WS for a remote browser")
+    raise RuntimeError(f"DevToolsActivePort not found in {[str(p) for p in PROFILES]} — enable chrome://inspect/#remote-debugging, or set PD_CDP_WS for a remote browser")
 
 
 def stop_remote(strict=False):
@@ -513,7 +513,7 @@ class Daemon:
         self.downloads = {}      # download guid -> owner key, while the download runs
         self.stop = None         # asyncio.Event, set inside start()
         self.last = time.time()  # last request other than ping
-        self.keep = os.environ.get("BH_REQUIRE_EXISTING_DAEMON") == "1"  # provisioned: never idle-exit
+        self.keep = os.environ.get("PD_REQUIRE_EXISTING_DAEMON") == "1"  # provisioned: never idle-exit
         # Browser Use Cloud's captcha solver, from its BrowserUse.captchaSolver* events (never replayed).
         self.captcha_active = {}  # targetId -> (monotonic start, {vendor?, url?}): solves with no finished event yet
         self.captcha_finished = {}  # targetId -> (monotonic end, {success, vendor?, url?, lost?}): not yet seen
@@ -524,7 +524,7 @@ class Daemon:
         self._captcha_off = None  # pending switch-off task: the next switch-on goes out after it
         self._inflight = 0
         self._last_start = self._last_request = time.monotonic()
-        self.idle_timeout = 0.0  # BH_IDLE_TIMEOUT, set by main(); when on, it replaces sweep()'s IDLE_EXIT
+        self.idle_timeout = 0.0  # PD_IDLE_TIMEOUT, set by main(); when on, it replaces sweep()'s IDLE_EXIT
         self.idle_exit = False
         self.own_targets = set()  # every targetId this daemon attached (Target.getTargets shows them attached)
         self.browser_sessions = set()  # sessions from Target.attachToBrowserTarget: browser-wide, like no session
@@ -728,12 +728,12 @@ class Daemon:
         back, detached and left open, unmarked ones with a clean title.
         forget (OWNER_FORGET): the current tab is given back the same way.
         done (release_tabs): everything is given back, and the unmarked tabs the owner opened
-        itself are closed, never the browser's last real page. BH_CLOSE_IDLE_TABS=1 closes
+        itself are closed, never the browser's last real page. PD_CLOSE_IDLE_TABS=1 closes
         those on idle too, except the current tab."""
         for tid, sid in list(o.tabs.items()):
             if tid == o.current and how == "idle":
                 continue
-            close = how == "done" or (os.environ.get("BH_CLOSE_IDLE_TABS") == "1" and tid != o.current)
+            close = how == "done" or (os.environ.get("PD_CLOSE_IDLE_TABS") == "1" and tid != o.current)
             last = sum(i.get("type") == "page" and is_real_page(i) for i in self.info.values()) <= 1
             closed = close and tid in o.created and tid not in o.marks and not last
             if closed:
@@ -753,7 +753,7 @@ class Daemon:
         """Release owners idle longer than OWNER_IDLE, and their last tab after OWNER_FORGET;
         forget idle owners that hold nothing.
         Then an unused named local daemon exits after IDLE_EXIT without requests; a CDP daemon
-        only if BH_IDLE_EXIT is set for it (its starter may come back hours later). Never the
+        only if PD_IDLE_EXIT is set for it (its starter may come back hours later). Never the
         default local one (Chrome would ask to Allow again), never a Cloud one (exit stops
         the browser), never one a client requires to exist."""
         for key, o in list(self.owners.items()):
@@ -768,8 +768,8 @@ class Daemon:
                 idle = time.time() - o.seen  # the owner may have come back meanwhile
                 if idle > OWNER_IDLE:
                     await self._release(key, o, "forget" if idle > OWNER_FORGET else "idle")
-        may_exit = (BROWSER_KIND == "local" and NAME != "default") or (BROWSER_KIND == "cdp" and "BH_IDLE_EXIT" in os.environ)
-        # BH_IDLE_TIMEOUT (exit_when_idle) replaces this exit when set: one idle clock per daemon.
+        may_exit = (BROWSER_KIND == "local" and NAME != "default") or (BROWSER_KIND == "cdp" and "PD_IDLE_EXIT" in os.environ)
+        # PD_IDLE_TIMEOUT (exit_when_idle) replaces this exit when set: one idle clock per daemon.
         if may_exit and not self.keep and not self.idle_timeout and time.time() - self.last > IDLE_EXIT:
             log(f"idle for {IDLE_EXIT:g}s, exiting")
             self.stop.set()
@@ -918,7 +918,7 @@ class Daemon:
                 del self.captcha_active[key]
                 self._captcha_finish(key, {"success": False, "lost": True, **where})
         if op == "enable":
-            if os.environ.get("BU_CAPTCHA_SOLVER") == "off":  # Browser(captcha_solver=False): never switch it back on
+            if os.environ.get("PD_CAPTCHA_SOLVER") == "off":  # Browser(captcha_solver=False): never switch it back on
                 return {"error": CAPTCHA_OFF}
             for key, (ended, _) in list(self.captcha_finished.items()):
                 if now - ended > CAPTCHA_FRESH_S:  # an old auto-solve is no answer for a new challenge
@@ -995,7 +995,7 @@ class Daemon:
         try:
             await self._start_cdp_retrying_early_denials(url)
         except Exception as e:
-            if os.environ.get("BU_CDP_WS"):
+            if os.environ.get("PD_CDP_WS"):
                 raise RuntimeError(
                     f"CDP WS handshake failed: {e} -- remote browser WebSocket connection failed. "
                     "This can happen when network policy blocks the connection, the WS URL is wrong or expired, or the remote endpoint is down. "
@@ -1004,7 +1004,7 @@ class Daemon:
             if BROWSER_KIND == "local" and ("timed out" in str(e).lower() or "403" in str(e)) and remote_debugging_user_enabled():
                 raise RuntimeError(
                     "permission-blocked: Chrome did not approve the remote debugging connection; "
-                    "browser-harness did not retry or create another connection"
+                    "paddock did not retry or create another connection"
                 )
             raise RuntimeError(f"CDP WS handshake failed: {e} -- click Allow in Chrome if prompted, then retry")
         if BROWSER_KIND != "local":
@@ -1045,7 +1045,7 @@ class Daemon:
             if left > 0 or (self._inflight and now - self._last_start < REQUEST_HOLD):
                 await asyncio.sleep(min(max(left, 1), 60))
                 continue
-            log(f"no request for {timeout:g}s (BH_IDLE_TIMEOUT); shutting down")
+            log(f"no request for {timeout:g}s (PD_IDLE_TIMEOUT); shutting down")
             self.idle_exit = True  # set before shutdown runs, so shutdown can tell an idle exit from an explicit stop
             resp = await self._handle({"meta": "shutdown", "token": ipc.expected_token()})
             if resp.get("ok"):
@@ -1071,7 +1071,7 @@ class Daemon:
             self.keep = self.keep or bool(req.get("keep"))
             # `active` counts the other owners still using the daemon, so a protocol bump never restarts it under them.
             active = sum(k != req.get("owner") and bool(o.tabs) and time.time() - o.seen < OWNER_IDLE for k, o in self.owners.items())
-            urls = [u for u in (os.environ.get("BU_CDP_WS") or os.environ.get("BU_CDP_URL"), self.cdp_ws) if u]
+            urls = [u for u in (os.environ.get("PD_CDP_WS") or os.environ.get("PD_CDP_URL"), self.cdp_ws) if u]
             cdp = {"label": _safe_connection_label(urls[0]) if urls else None, "keys": sorted({k for u in urls for k in _cdp_keys(u)})}
             return {"pong": True, "pid": os.getpid(), "browser_kind": BROWSER_KIND, "endpoint": ipc.endpoint_label(),
                     "protocol": ipc.PROTOCOL, "active": active, "cdp": cdp}
@@ -1197,7 +1197,7 @@ class Daemon:
             self._own(key, tid, current=False, created=not reuse)
             return {"target_id": tid, "session_id": await self._switch(key, o, tid)}
         if meta not in ("session", "current_tab"):
-            return {"error": f"unknown request {meta!r}: this daemon speaks protocol {ipc.PROTOCOL}; update browser-harness"}
+            return {"error": f"unknown request {meta!r}: this daemon speaks protocol {ipc.PROTOCOL}; update paddock"}
         if o.gone:
             gone, o.gone = o.gone, None
             return {"error": gone}
@@ -1299,9 +1299,9 @@ async def serve(d):
 
 
 def _owner_pid():
-    """BH_OWNER_PID (opt-in): exit when that process is gone. The daemon runs in
+    """PD_OWNER_PID (opt-in): exit when that process is gone. The daemon runs in
     its own session, so it otherwise outlives an owner that was SIGKILLed."""
-    raw = os.environ.get("BH_OWNER_PID", "").strip()
+    raw = os.environ.get("PD_OWNER_PID", "").strip()
     if not raw:
         return None
     try:
@@ -1309,7 +1309,7 @@ def _owner_pid():
     except ValueError:
         pid = 0
     if pid <= 0:
-        log(f"ignoring BH_OWNER_PID={raw!r}: not a positive pid")
+        log(f"ignoring PD_OWNER_PID={raw!r}: not a positive pid")
         return None
     return pid
 

@@ -1,12 +1,12 @@
 # MIT License
 # Copyright (c) 2026 Browser Use
 # See LICENSE for details.
-"""MCP server exposing browser-harness helpers over stdio.
+"""MCP server exposing paddock helpers over stdio.
 
 Run:
     uv run python -m mcp_server
 
-The server starts on stdio and exposes one MCP tool per browser-harness
+The server starts on stdio and exposes one MCP tool per paddock
 helper. Each tool ensures the daemon is running, calls the existing helper,
 and returns JSON text. Helper failures use MCP's tool-error channel.
 On a Browser Use Cloud browser, every result carries the captcha solver's
@@ -28,9 +28,9 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
 
-from browser_harness import report
-from browser_harness.admin import ensure_daemon
-from browser_harness.helpers import (
+from paddock import report
+from paddock.admin import ensure_daemon
+from paddock.helpers import (
     captcha_note,
     capture_screenshot,
     cdp,
@@ -61,7 +61,7 @@ from browser_harness.helpers import (
     wait_for_load,
 )
 
-SERVER = MCPServer("browser-harness")
+SERVER = MCPServer("paddock")
 
 
 def _normalize(value: Any) -> Any:
@@ -109,7 +109,7 @@ def _dump(value: Any) -> str:
 def _stderr_stdout():
     """Redirect stdout to stderr for the duration of the context.
 
-    Some browser-harness helpers (start_recording, stop_recording) print status
+    Some paddock helpers (start_recording, stop_recording) print status
     messages. Under MCP stdio, any stdout output that isn't a valid JSON-RPC
     message corrupts the protocol. Redirect stdout → stderr so those messages
     reach the client's logs without breaking the wire format.
@@ -388,7 +388,7 @@ def browser_report_run(
 @SERVER.tool(
     name="browser_feedback",
     description=(
-        "Tell the Browser Use team what went wrong with browser-harness itself or what would make it better: a tool "
+        "Tell the Browser Use team what went wrong with paddock itself or what would make it better: a tool "
         "that failed or misbehaved, docs or instructions that are wrong, a tool that is missing. Not for ordinary "
         "website problems. Say what you ran and what happened; never include secrets, keys, passwords or personal "
         "data. category: bug, docs, missing or other. Sends nothing when telemetry is off; at most 3 per session."
@@ -399,7 +399,7 @@ def browser_feedback(message: str, category: str = "bug") -> str:
 
 
 def main() -> None:
-    """Run the Browser Harness MCP server over stdio."""
+    """Run the Paddock MCP server over stdio."""
     SERVER.run()
 
 

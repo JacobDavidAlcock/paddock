@@ -1,4 +1,4 @@
-"""browser-harness filesystem layout."""
+"""paddock filesystem layout."""
 from __future__ import annotations
 
 import os
@@ -7,13 +7,13 @@ from pathlib import Path
 
 
 def home_dir() -> Path:
-    raw = os.environ.get("BH_HOME") or os.environ.get("BROWSER_HARNESS_HOME")
+    raw = os.environ.get("PD_HOME") or os.environ.get("PADDOCK_HOME")
     if raw:
         return Path(raw).expanduser().resolve()
     base = os.environ.get("XDG_CONFIG_HOME")
     if base:
-        return (Path(base).expanduser() / "browser-harness").resolve()
-    return (Path.home() / ".config" / "browser-harness").resolve()
+        return (Path(base).expanduser() / "paddock").resolve()
+    return (Path.home() / ".config" / "paddock").resolve()
 
 
 def ensure_private_dir(path: Path) -> Path:
@@ -25,7 +25,7 @@ def ensure_private_dir(path: Path) -> Path:
 
 
 def config_dir() -> Path:
-    raw = os.environ.get("BH_CONFIG_DIR")
+    raw = os.environ.get("PD_CONFIG_DIR")
     return ensure_private_dir(Path(raw).expanduser().resolve() if raw else home_dir())
 
 
@@ -35,15 +35,15 @@ def inspect_marker() -> Path:
 
 
 def runtime_dir() -> Path:
-    raw = os.environ.get("BH_RUNTIME_DIR")
+    raw = os.environ.get("PD_RUNTIME_DIR")
     return ensure_private_dir(Path(raw).expanduser().resolve() if raw else home_dir() / "runtime")
 
 
 def tmp_dir() -> Path:
-    raw = os.environ.get("BH_TMP_DIR")
+    raw = os.environ.get("PD_TMP_DIR")
     return ensure_private_dir(Path(raw).expanduser().resolve() if raw else home_dir() / "tmp")
 
 
 def workspace_dir() -> Path:
-    raw = os.environ.get("BH_AGENT_WORKSPACE")
+    raw = os.environ.get("PD_AGENT_WORKSPACE")
     return ensure_private_dir(Path(raw).expanduser().resolve() if raw else home_dir() / "agent-workspace")

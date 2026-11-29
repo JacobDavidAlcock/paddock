@@ -6,12 +6,12 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
-from browser_harness import helpers
+from paddock import helpers
 
 
 def _run(fake_png, width, height, **kwargs):
     fake = lambda method, **_: {"data": fake_png(width, height)}
-    with patch("browser_harness.helpers.cdp", side_effect=fake), tempfile.TemporaryDirectory() as d:
+    with patch("paddock.helpers.cdp", side_effect=fake), tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "shot.png")
         helpers.capture_screenshot(path, **kwargs)
         return Image.open(path).size
@@ -41,8 +41,8 @@ def test_send_keeps_connect_timeout_short_and_sets_response_budget():
             pass
 
     socket = FakeSocket()
-    with patch("browser_harness.helpers.ipc.connect", return_value=(socket, None)) as connect, \
-         patch("browser_harness.helpers.ipc.request", return_value={}):
+    with patch("paddock.helpers.ipc.connect", return_value=(socket, None)) as connect, \
+         patch("paddock.helpers.ipc.request", return_value={}):
         helpers._send({"meta": "ping"}, response_timeout=60.0)
 
     connect.assert_called_once_with(helpers.NAME, timeout=helpers.IPC_CONNECT_TIMEOUT_SECONDS)
@@ -58,8 +58,8 @@ def test_send_gives_large_requests_one_second_per_mib():
         def close(self): pass
 
     socket = FakeSocket()
-    with patch("browser_harness.helpers.ipc.connect", return_value=(socket, None)), \
-         patch("browser_harness.helpers.ipc.request", return_value={}):
+    with patch("paddock.helpers.ipc.connect", return_value=(socket, None)), \
+         patch("paddock.helpers.ipc.request", return_value={}):
         helpers._send({"method": "Runtime.evaluate", "params": {"expression": "x" * (14 << 20)}})
         helpers._send({"meta": "ping"})
 
@@ -68,7 +68,7 @@ def test_send_gives_large_requests_one_second_per_mib():
 
 def test_screenshot_uses_long_response_timeout_without_forwarding_it_to_cdp(fake_png, tmp_path):
     with patch(
-        "browser_harness.helpers._send",
+        "paddock.helpers._send",
         return_value={"result": {"data": fake_png(800, 400)}},
     ) as send:
         helpers.capture_screenshot(str(tmp_path / "shot.png"))
@@ -85,7 +85,7 @@ def test_screenshot_uses_long_response_timeout_without_forwarding_it_to_cdp(fake
 
 
 def test_screenshot_timeout_has_context(tmp_path):
-    with patch("browser_harness.helpers._send", side_effect=helpers._IPCResponseTimeout):
+    with patch("paddock.helpers._send", side_effect=helpers._IPCResponseTimeout):
         with pytest.raises(RuntimeError, match="Page.captureScreenshot timed out after 60s"):
             helpers.capture_screenshot(str(tmp_path / "shot.png"))
 
@@ -97,19 +97,19 @@ def _seed_skill(tmp_path):
 
 
 def test_goto_url_omits_domain_skills_by_default(tmp_path, monkeypatch):
-    monkeypatch.delenv("BH_DOMAIN_SKILLS", raising=False)
+    monkeypatch.delenv("PD_DOMAIN_SKILLS", raising=False)
     monkeypatch.setattr(helpers, "AGENT_WORKSPACE", tmp_path)
     _seed_skill(tmp_path)
-    with patch("browser_harness.helpers.cdp", return_value={"frameId": "f"}):
+    with patch("paddock.helpers.cdp", return_value={"frameId": "f"}):
         result = helpers.goto_url("https://www.example.com/")
     assert result == {"frameId": "f"}
 
 
 def test_goto_url_includes_domain_skills_when_enabled(tmp_path, monkeypatch):
-    monkeypatch.setenv("BH_DOMAIN_SKILLS", "1")
+    monkeypatch.setenv("PD_DOMAIN_SKILLS", "1")
     monkeypatch.setattr(helpers, "AGENT_WORKSPACE", tmp_path)
     _seed_skill(tmp_path)
-    with patch("browser_harness.helpers.cdp", return_value={"frameId": "f"}):
+    with patch("paddock.helpers.cdp", return_value={"frameId": "f"}):
         result = helpers.goto_url("https://www.example.com/")
     assert result == {"frameId": "f", "domain_skills": ["scraping.md"]}
 
@@ -132,8 +132,8 @@ def test_page_info_raises_clear_error_on_js_exception():
             },
         }
 
-    with patch("browser_harness.helpers._send", side_effect=fake_send), \
-         patch("browser_harness.helpers.cdp", side_effect=fake_cdp):
+    with patch("paddock.helpers._send", side_effect=fake_send), \
+         patch("paddock.helpers.cdp", side_effect=fake_cdp):
         with pytest.raises(RuntimeError, match="ReferenceError"):
             helpers.page_info()
 
@@ -157,26 +157,26 @@ def test_page_info_waits_for_new_documents_html_element():
     """new_tab(url); page_info(): the document has committed but has no <html> yet (null), then has one."""
     info = '{"url":"https://example.com/","title":"","w":800,"h":600,"sx":0,"sy":0,"pw":800,"ph":1200}'
     fake_send, fake_cdp, evaluated = _page_info_fakes([None, None, info])
-    with patch("browser_harness.helpers._send", side_effect=fake_send), \
-         patch("browser_harness.helpers.cdp", side_effect=fake_cdp), \
-         patch("browser_harness.helpers.time.sleep"):
+    with patch("paddock.helpers._send", side_effect=fake_send), \
+         patch("paddock.helpers.cdp", side_effect=fake_cdp), \
+         patch("paddock.helpers.time.sleep"):
         assert helpers.page_info()["ph"] == 1200
     assert len(evaluated) == 3
 
 
 def test_page_info_returns_a_dialog_opened_while_it_waits():
     fake_send, fake_cdp, _ = _page_info_fakes([None], dialogs=[None, {"type": "alert", "message": "hi"}])
-    with patch("browser_harness.helpers._send", side_effect=fake_send), \
-         patch("browser_harness.helpers.cdp", side_effect=fake_cdp), \
-         patch("browser_harness.helpers.time.sleep"):
+    with patch("paddock.helpers._send", side_effect=fake_send), \
+         patch("paddock.helpers.cdp", side_effect=fake_cdp), \
+         patch("paddock.helpers.time.sleep"):
         assert helpers.page_info() == {"dialog": {"type": "alert", "message": "hi"}}
 
 
 def test_page_info_raises_clearly_when_html_never_arrives(monkeypatch):
     monkeypatch.setattr(helpers, "PAGE_INFO_ROOT_WAIT_S", 0)
     fake_send, fake_cdp, _ = _page_info_fakes([None])
-    with patch("browser_harness.helpers._send", side_effect=fake_send), \
-         patch("browser_harness.helpers.cdp", side_effect=fake_cdp):
+    with patch("paddock.helpers._send", side_effect=fake_send), \
+         patch("paddock.helpers.cdp", side_effect=fake_cdp):
         with pytest.raises(RuntimeError, match="no <html> element.*call page_info\\(\\) again"):
             helpers.page_info()
 
@@ -200,9 +200,9 @@ class _FakeHTTPResponse:
 def test_http_get_returns_bytes_for_a_binary_body(monkeypatch):
     monkeypatch.delenv("BROWSER_USE_API_KEY", raising=False)
     zip_head = b"PK\x03\x04\x14\x00\x00\x00\x08\x00\xff\xfe"
-    with patch("browser_harness.helpers.urllib.request.urlopen", return_value=_FakeHTTPResponse(zip_head)):
+    with patch("paddock.helpers.urllib.request.urlopen", return_value=_FakeHTTPResponse(zip_head)):
         assert helpers.http_get("https://example.com/a.zip") == zip_head
-    with patch("browser_harness.helpers.urllib.request.urlopen", return_value=_FakeHTTPResponse("héllo".encode(), gzip_encoded=True)):
+    with patch("paddock.helpers.urllib.request.urlopen", return_value=_FakeHTTPResponse("héllo".encode(), gzip_encoded=True)):
         assert helpers.http_get("https://example.com/") == "héllo"
 
 
@@ -233,7 +233,7 @@ def test_http_get_uses_fetch_use_only_for_public_hosts_without_credentials(monke
     fake = types.ModuleType("fetch_use")
     fake.fetch_sync = lambda u, **kw: fetched.append(u) or types.SimpleNamespace(text="proxied", is_binary=False)
     monkeypatch.setitem(sys.modules, "fetch_use", fake)
-    with patch("browser_harness.helpers.urllib.request.urlopen", return_value=_FakeHTTPResponse(b"local")):
+    with patch("paddock.helpers.urllib.request.urlopen", return_value=_FakeHTTPResponse(b"local")):
         assert helpers.http_get(url, headers=headers) == ("proxied" if proxied else "local")
     assert fetched == ([url] if proxied else [])
 
@@ -264,8 +264,8 @@ def test_fill_input_focuses_types_and_fires_events():
         js_calls.append(expr)
         return True  # focus call must return True (element found)
 
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp), \
-         patch("browser_harness.helpers.js", side_effect=fake_js):
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp), \
+         patch("paddock.helpers.js", side_effect=fake_js):
         helpers.fill_input("#my-input", "hello")
 
     assert any("#my-input" in e for e in js_calls)
@@ -278,7 +278,7 @@ def test_fill_input_raises_when_element_not_found():
     def fake_js(expr, **kwargs):
         return False  # element not found
 
-    with patch("browser_harness.helpers.js", side_effect=fake_js):
+    with patch("paddock.helpers.js", side_effect=fake_js):
         with pytest.raises(RuntimeError, match="element not found"):
             helpers.fill_input("#missing", "hello")
 
@@ -296,8 +296,8 @@ def _fill_input_cdp_calls(monkeypatch, user_agent, texts=("x",)):
         calls.append((method, kwargs))
         return {"userAgent": user_agent} if method == "Browser.getVersion" and user_agent is not None else {}
 
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp), \
-         patch("browser_harness.helpers.js", return_value=True):  # element found
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp), \
+         patch("paddock.helpers.js", return_value=True):  # element found
         for text in texts:
             helpers.fill_input("#inp", text, clear_first=True)
     return calls
@@ -358,8 +358,8 @@ def test_fill_input_no_clear_skips_ctrl_a():
     def fake_js(expr, **kwargs):
         return True  # element found
 
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp), \
-         patch("browser_harness.helpers.js", side_effect=fake_js):
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp), \
+         patch("paddock.helpers.js", side_effect=fake_js):
         helpers.fill_input("#inp", "x", clear_first=False)
 
     keys_seen = [e.get("key") for e in key_events if e.get("type") == "keyDown"]
@@ -372,7 +372,7 @@ def test_wait_for_element_returns_true_when_found_immediately():
     def fake_js(expr, **kwargs):
         return True
 
-    with patch("browser_harness.helpers.js", side_effect=fake_js):
+    with patch("paddock.helpers.js", side_effect=fake_js):
         assert helpers.wait_for_element("#target", timeout=2.0) is True
 
 
@@ -380,8 +380,8 @@ def test_wait_for_element_returns_false_on_timeout():
     def fake_js(expr, **kwargs):
         return False
 
-    with patch("browser_harness.helpers.js", side_effect=fake_js), \
-         patch("browser_harness.helpers.time") as mock_time:
+    with patch("paddock.helpers.js", side_effect=fake_js), \
+         patch("paddock.helpers.time") as mock_time:
         # simulate time advancing past the deadline immediately
         start = time.time()
         mock_time.time.side_effect = [start, start + 5.0]
@@ -396,7 +396,7 @@ def test_wait_for_element_visible_uses_check_visibility():
         js_exprs.append(expr)
         return True
 
-    with patch("browser_harness.helpers.js", side_effect=fake_js):
+    with patch("paddock.helpers.js", side_effect=fake_js):
         helpers.wait_for_element("#btn", visible=True)
 
     # Prefers checkVisibility (walks ancestor chain) with a computed-style
@@ -414,7 +414,7 @@ def test_wait_for_element_non_visible_uses_simple_check():
         js_exprs.append(expr)
         return True
 
-    with patch("browser_harness.helpers.js", side_effect=fake_js):
+    with patch("paddock.helpers.js", side_effect=fake_js):
         helpers.wait_for_element("#btn", visible=False)
 
     assert any("querySelector" in e and "offsetParent" not in e for e in js_exprs)
@@ -430,8 +430,8 @@ def test_wait_for_network_idle_returns_true_when_no_events():
         call_count += 1
         return {"events": []}
 
-    with patch("browser_harness.helpers._send", side_effect=fake_send), \
-         patch("browser_harness.helpers.time") as mock_time:
+    with patch("paddock.helpers._send", side_effect=fake_send), \
+         patch("paddock.helpers.time") as mock_time:
         start = 1000.0
         # first call: not idle yet; second call: idle window elapsed
         mock_time.time.side_effect = [start, start, start, start + 0.6, start + 0.6]
@@ -459,8 +459,8 @@ def test_wait_for_network_idle_waits_for_inflight_request():
         idx += 1
         return {"events": evs}
 
-    with patch("browser_harness.helpers._send", side_effect=fake_send), \
-         patch("browser_harness.helpers.time") as mock_time:
+    with patch("paddock.helpers._send", side_effect=fake_send), \
+         patch("paddock.helpers.time") as mock_time:
         start = 1000.0
         # inflight non-empty → short-circuit skips time.time() in idle check for iter1/iter2
         mock_time.time.side_effect = [
@@ -489,8 +489,8 @@ def test_wait_for_network_idle_returns_false_on_timeout():
     def fake_send(req):
         return {"events": [{"method": "Network.requestWillBeSent", "params": {"requestId": "r"}}]}
 
-    with patch("browser_harness.helpers._send", side_effect=fake_send), \
-         patch("browser_harness.helpers.time") as mock_time:
+    with patch("paddock.helpers._send", side_effect=fake_send), \
+         patch("paddock.helpers.time") as mock_time:
         start = 1000.0
         mock_time.time.side_effect = [
             start, start,       # deadline + last_activity init
@@ -537,8 +537,8 @@ def test_wait_for_network_idle_filters_events_to_active_session():
             return {"events": evs}
         return {}
 
-    with patch("browser_harness.helpers._send", side_effect=fake_send), \
-         patch("browser_harness.helpers.time") as mock_time:
+    with patch("paddock.helpers._send", side_effect=fake_send), \
+         patch("paddock.helpers.time") as mock_time:
         start = 1000.0
         # No inflight on active session → idle check uses time.time().
         mock_time.time.side_effect = [start, start, start, start + 0.6, start + 0.6]
@@ -601,7 +601,7 @@ def test_list_tabs_hides_other_agents_tabs(monkeypatch):
 
 
 def _browsers(monkeypatch, running):
-    from browser_harness import admin
+    from paddock import admin
     monkeypatch.setattr(admin, "_daemon_endpoint_names", lambda: ["default", "rig", "stale"])
     monkeypatch.setattr(admin, "_ping", lambda name=None: running.get(name, {}))
 
@@ -648,11 +648,11 @@ def test_iframe_target_is_a_daemon_command(monkeypatch):
 
 
 def test_use_browser_says_it_lasts_one_call():
-    """The next CLI call is back on BU_NAME; the docs must not promise more."""
+    """The next CLI call is back on PD_NAME; the docs must not promise more."""
     from pathlib import Path
     skill = (Path(helpers.__file__).parent / "SKILL.md").read_text(encoding="utf-8")
-    assert "BU_NAME=<name>" in helpers.use_browser.__doc__ and "does not last" in helpers.use_browser.__doc__
-    assert "`use_browser(name)` switches for the rest of one call only, so use `BU_NAME=<name>` for later calls" in skill
+    assert "PD_NAME=<name>" in helpers.use_browser.__doc__ and "does not last" in helpers.use_browser.__doc__
+    assert "`use_browser(name)` switches for the rest of one call only, so use `PD_NAME=<name>` for later calls" in skill
 
 
 def test_mark_tab_and_name_session_are_daemon_commands(monkeypatch):
@@ -671,22 +671,22 @@ def test_mark_tab_and_name_session_are_daemon_commands(monkeypatch):
 def test_send_carries_the_owner(monkeypatch):
     seen = []
     monkeypatch.setattr(helpers, "OWNER", "agent-7")
-    with patch("browser_harness.helpers.ipc.connect", return_value=(type("S", (), {"settimeout": lambda s, t: None, "close": lambda s: None})(), None)), \
-         patch("browser_harness.helpers.ipc.request", side_effect=lambda c, t, req: seen.append(req) or {}):
+    with patch("paddock.helpers.ipc.connect", return_value=(type("S", (), {"settimeout": lambda s, t: None, "close": lambda s: None})(), None)), \
+         patch("paddock.helpers.ipc.request", side_effect=lambda c, t, req: seen.append(req) or {}):
         helpers._send({"meta": "tabs"})
 
     assert seen == [{"meta": "tabs", "owner": "agent-7"}]
 
 
 @pytest.mark.parametrize(("env", "owner"), [
-    ({"BH_OWNER": "b", "CLAUDE_CODE_SESSION_ID": "s", "CODEX_THREAD_ID": "t"}, "b"),
+    ({"PD_OWNER": "b", "CLAUDE_CODE_SESSION_ID": "s", "CODEX_THREAD_ID": "t"}, "b"),
     ({"CLAUDE_CODE_SESSION_ID": "s", "CODEX_THREAD_ID": "t"}, "s"),
     ({"CODEX_THREAD_ID": "t"}, "t"),
     ({}, "default"),
 ])
 def test_owner_key_order(monkeypatch, env, owner):
     import importlib
-    for k in ("BH_OWNER", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+    for k in ("PD_OWNER", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
         monkeypatch.delenv(k, raising=False)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
@@ -700,15 +700,15 @@ def test_owner_key_order(monkeypatch, env, owner):
 def test_a_sub_agent_without_bh_owner_cannot_close_or_release_its_parents_tabs(monkeypatch):
     """It shares the parent's owner, so "I am done" would close the tab the parent is working in."""
     sent = _daemon_replies(monkeypatch, {"closed": "t1"})
-    monkeypatch.delenv("BH_OWNER", raising=False)
+    monkeypatch.delenv("PD_OWNER", raising=False)
     monkeypatch.setenv("CLAUDE_CODE_CHILD_SESSION", "1")
 
     for call in (helpers.release_tabs, helpers.close_tab):
-        with pytest.raises(RuntimeError, match="owner-shared: .* refused.* Nothing was sent. Set BH_OWNER=<name>"):
+        with pytest.raises(RuntimeError, match="owner-shared: .* refused.* Nothing was sent. Set PD_OWNER=<name>"):
             call()
     assert sent == []
 
-    monkeypatch.setenv("BH_OWNER", "child")
+    monkeypatch.setenv("PD_OWNER", "child")
     helpers.close_tab()
     helpers.release_tabs()
     assert sent == [{"meta": "close_tab", "target_id": None}, {"meta": "release_tabs"}]
@@ -716,18 +716,18 @@ def test_a_sub_agent_without_bh_owner_cannot_close_or_release_its_parents_tabs(m
 
 def test_every_sub_agent_call_without_bh_owner_is_warned(monkeypatch, capsys):
     """Sub-agents share the parent's session id, so a once-per-id flag warned only one of them."""
-    monkeypatch.delenv("BH_OWNER", raising=False)
+    monkeypatch.delenv("PD_OWNER", raising=False)
     monkeypatch.setenv("CLAUDE_CODE_CHILD_SESSION", "1")
 
     helpers._warn_shared_owner()
     helpers._warn_shared_owner()
-    monkeypatch.setenv("BH_OWNER", "child")
+    monkeypatch.setenv("PD_OWNER", "child")
     helpers._warn_shared_owner()
-    monkeypatch.delenv("BH_OWNER")
+    monkeypatch.delenv("PD_OWNER")
     monkeypatch.delenv("CLAUDE_CODE_CHILD_SESSION")
     helpers._warn_shared_owner()
 
-    assert capsys.readouterr().err.count("sub-agent without BH_OWNER") == 2
+    assert capsys.readouterr().err.count("sub-agent without PD_OWNER") == 2
 
 
 # --- press_key physical key identity (#685) ---
@@ -741,7 +741,7 @@ def _key_events(key, modifiers=0):
             events.append(kwargs)
         return {}
 
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp):
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp):
         helpers.press_key(key, modifiers)
     return events
 
@@ -834,8 +834,8 @@ def test_fill_input_types_each_character_as_a_real_key():
             events.append(kwargs)
         return {}
 
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp), \
-         patch("browser_harness.helpers.js", side_effect=lambda *_a, **_k: True):
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp), \
+         patch("paddock.helpers.js", side_effect=lambda *_a, **_k: True):
         helpers.fill_input("#inp", "Hi!", clear_first=False)
 
     typed = [(e["key"], e["code"], e["windowsVirtualKeyCode"], bool(e["modifiers"] & 8))
@@ -858,7 +858,7 @@ def _js_session_calls(expression, target_id, evaluate=None, detach=None):
             return detach(kwargs)
         return {}
 
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp):
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp):
         try:
             helpers.js(expression, target_id=target_id)
         except RuntimeError:
@@ -916,7 +916,7 @@ def test_js_ignores_detach_of_a_session_chrome_already_dropped():
             return {"result": {"type": "number", "value": 7}}
         return gone(kwargs)
 
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp):
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp):
         assert helpers.js("7", target_id="iframe-target") == 7
     assert calls[-1] == "Target.detachFromTarget"
 
@@ -929,7 +929,7 @@ def test_js_surfaces_an_unexpected_detach_failure_after_success():
             return {"result": {"type": "number", "value": 7}}
         raise RuntimeError("session broker unreachable")
 
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp), pytest.raises(RuntimeError, match="session broker unreachable"):
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp), pytest.raises(RuntimeError, match="session broker unreachable"):
         helpers.js("7", target_id="iframe-target")
 
 
@@ -941,7 +941,7 @@ def test_js_keeps_the_evaluation_error_when_detach_also_fails():
             raise RuntimeError("evaluation failed")
         raise RuntimeError("daemon unreachable")
 
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp), pytest.raises(RuntimeError, match="evaluation failed"):
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp), pytest.raises(RuntimeError, match="evaluation failed"):
         helpers.js("7", target_id="iframe-target")
 
 
@@ -953,7 +953,7 @@ def test_js_keeps_base_exception_from_evaluation_when_detach_also_raises():
             raise KeyboardInterrupt("evaluation interrupted")
         raise KeyboardInterrupt("detach interrupted")
 
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp), pytest.raises(
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp), pytest.raises(
         KeyboardInterrupt, match="evaluation interrupted"
     ):
         helpers.js("7", target_id="iframe-target")
@@ -976,7 +976,7 @@ def _upload(tmp_path, set_files_error=None, target="input[type=file]"):
 
     path = tmp_path / "cv.txt"
     path.write_bytes(b"text")
-    with patch("browser_harness.helpers.cdp", side_effect=fake_cdp):
+    with patch("paddock.helpers.cdp", side_effect=fake_cdp):
         helpers.upload_file(target, str(path))
     return calls
 

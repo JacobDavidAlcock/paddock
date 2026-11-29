@@ -142,7 +142,7 @@ import json, time, urllib.error, urllib.parse, urllib.request
 NAME = "Curie"  # part of a person's or organization's name
 YEAR = 2025     # every prize of one year
 
-UA = {"User-Agent": "browser-harness-skill/1.0 (Python urllib)"}
+UA = {"User-Agent": "paddock-skill/1.0 (Python urllib)"}
 API = "https://api.nobelprize.org/2.1/"
 
 def call(path, **params):

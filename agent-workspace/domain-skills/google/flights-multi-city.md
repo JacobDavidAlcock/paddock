@@ -125,5 +125,5 @@ Multi-city won by ~25%. Encode the one-ways with `trip=2` and a single leg.
 - Chrome's CDP consent dialog can block the harness against the user's main
   profile. Google Flights needs no session state, so launching a throwaway Chrome
   with `--user-data-dir=<tmp> --remote-debugging-port=<port>` and pointing
-  `BU_CDP_WS` at it is a clean workaround.
+  `PD_CDP_WS` at it is a clean workaround.
 - Verify the displayed passenger count and total before quoting a fare. Check bag fees separately.

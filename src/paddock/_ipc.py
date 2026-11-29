@@ -6,18 +6,18 @@ from . import paths
 
 IS_WINDOWS = sys.platform == "win32"
 # Two caller-supplied dirs:
-#   BH_RUNTIME_DIR — sock/port/pid. AF_UNIX sun_path is 104 bytes on macOS, so
+#   PD_RUNTIME_DIR — sock/port/pid. AF_UNIX sun_path is 104 bytes on macOS, so
 #       the runtime dir must be short. Caller is responsible for keeping it
-#       within budget. Falls back to BH_TMP_DIR (legacy single-dir callers),
-#       then to the browser-harness runtime dir.
-#   BH_TMP_DIR — screenshots, debug overlays, daemon log. No path-length
+#       within budget. Falls back to PD_TMP_DIR (legacy single-dir callers),
+#       then to the paddock runtime dir.
+#   PD_TMP_DIR — screenshots, debug overlays, daemon log. No path-length
 #       sensitivity; caller can use a deep persistent path.
-# Every per-daemon file is named bu-<BU_NAME>.*, so daemons sharing a dir never
+# Every per-daemon file is named pd-<PD_NAME>.*, so daemons sharing a dir never
 # share a socket, pid file or log.
-BH_TMP_DIR = os.environ.get("BH_TMP_DIR")
-BH_RUNTIME_DIR = os.environ.get("BH_RUNTIME_DIR") or BH_TMP_DIR
+PD_TMP_DIR = os.environ.get("PD_TMP_DIR")
+PD_RUNTIME_DIR = os.environ.get("PD_RUNTIME_DIR") or PD_TMP_DIR
 _TMP = paths.tmp_dir()
-_RUNTIME = paths.ensure_private_dir(Path(BH_RUNTIME_DIR).expanduser().resolve()) if BH_RUNTIME_DIR else paths.runtime_dir()
+_RUNTIME = paths.ensure_private_dir(Path(PD_RUNTIME_DIR).expanduser().resolve()) if PD_RUNTIME_DIR else paths.runtime_dir()
 _TMP.mkdir(parents=True, exist_ok=True)
 _RUNTIME.mkdir(parents=True, exist_ok=True)
 _NAME_RE = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
@@ -31,9 +31,9 @@ PROTOCOL = 2
 
 
 def owner():
-    """Which agent is calling: BH_OWNER, else the host agent's session id, else default.
-    Sub-agents inherit their parent's session id, so they need their own BH_OWNER."""
-    return os.environ.get("BH_OWNER") or os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "default"
+    """Which agent is calling: PD_OWNER, else the host agent's session id, else default.
+    Sub-agents inherit their parent's session id, so they need their own PD_OWNER."""
+    return os.environ.get("PD_OWNER") or os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "default"
 
 # Set by serve() on Windows. Daemon's handle() requires every request to carry
 # this token (TCP loopback has no chmod-equivalent so any local process could
@@ -42,14 +42,14 @@ def owner():
 _server_token = None
 
 
-def _check(name):  # path-traversal guard for BU_NAME
+def _check(name):  # path-traversal guard for PD_NAME
     if not _NAME_RE.match(name or ""):
-        raise ValueError(f"invalid BU_NAME {name!r}: must match [A-Za-z0-9_-]{{1,64}}")
+        raise ValueError(f"invalid PD_NAME {name!r}: must match [A-Za-z0-9_-]{{1,64}}")
     return name
 
 
 def _stem(name):
-    return f"bu-{_check(name)}"
+    return f"pd-{_check(name)}"
 
 
 def log_path(name):   return _TMP / f"{_stem(name)}.log"
@@ -90,7 +90,7 @@ def clear_remote_marker(name):
 
 def endpoint_label(env=os.environ):
     """Which browser an env points at: "local" or the CDP host:port, never credentials."""
-    url = env.get("BU_CDP_WS") or env.get("BU_CDP_URL")
+    url = env.get("PD_CDP_WS") or env.get("PD_CDP_URL")
     if not url: return "local"
     from urllib.parse import urlparse
     p = urlparse(url)
@@ -239,7 +239,7 @@ async def serve(name, handler):
         except OSError as e:
             if "too long" not in str(e): raise
             raise RuntimeError(
-                f"socket path {path} is {len(path.encode())} bytes, over the AF_UNIX limit -- set BH_RUNTIME_DIR to a shorter directory"
+                f"socket path {path} is {len(path.encode())} bytes, over the AF_UNIX limit -- set PD_RUNTIME_DIR to a shorter directory"
             ) from None
         finally: os.umask(old_umask)
         _server_token = None
@@ -268,7 +268,7 @@ def expected_token():
 def sweep_dead_endpoints(min_age=60):
     """Remove sockets nobody listens on, left behind by daemons that died without cleanup."""
     if IS_WINDOWS: return
-    for p in _RUNTIME.glob("bu*.sock"):
+    for p in _RUNTIME.glob("pd-*.sock"):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(0.2)
         try:

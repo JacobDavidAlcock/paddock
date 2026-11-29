@@ -22,7 +22,7 @@ No browser needed. Runs in about 15 s (15 calls at 1 s pacing).
 import json, math, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://clinicaltrials.gov/api/v2"   # official public API; robots.txt disallows /api/ (official-API exception)
-UA = "browser-harness-clinicaltrials-skill/1.0 Python-urllib"   # truthful client name, no browser UA
+UA = "paddock-clinicaltrials-skill/1.0 Python-urllib"   # truthful client name, no browser UA
 PACE_S = 1.0   # robots.txt Crawl-delay: 1; one request at a time
 _last = [0.0]
 

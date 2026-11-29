@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Initialize, compile, review, and export browser-harness recordings."""
+"""Initialize, compile, review, and export paddock recordings."""
 
 from __future__ import annotations
 

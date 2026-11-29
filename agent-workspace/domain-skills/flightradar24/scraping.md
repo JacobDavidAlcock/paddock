@@ -43,7 +43,7 @@ def _ready(timeout=40):
     raise RuntimeError(f"page did not load in {timeout}s")
 
 def _title():
-    # browser-harness prefixes the attached tab's title with a horse marker unless BH_TAB_MARKER=0
+    # paddock prefixes the attached tab's title with a horse marker unless PD_TAB_MARKER=0
     return re.sub(r"^\U0001F434\s*", "", js("document.title") or "")
 
 def _load(path):

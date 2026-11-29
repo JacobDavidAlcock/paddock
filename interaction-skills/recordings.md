@@ -3,12 +3,12 @@
 Fresh installs do not record. Users can enable local background traces:
 
 ```bash
-browser-harness recordings enable
-browser-harness recordings disable
-browser-harness recordings
+paddock recordings enable
+paddock recordings disable
+paddock recordings
 ```
 
-`BH_RECORD=1` or `BH_RECORD=0` overrides the preference for one process. Any
+`PD_RECORD=1` or `PD_RECORD=0` overrides the preference for one process. Any
 natural nudge to “record,” “show,” “demo,” or “make a video” opts in that task;
 significant work alone does not.
 
@@ -18,7 +18,7 @@ Never replace that path with `recordings --latest`. For a request made after
 the task, use:
 
 ```bash
-browser-harness recordings --latest
+paddock recordings --latest
 ```
 
 Use it only if timestamps and pages match; otherwise say the work was not

@@ -208,7 +208,7 @@ Python standard library only, truthful User-Agent, 4 calls at 1 s spacing.
 import collections, datetime, json, time, urllib.error, urllib.parse, urllib.request, zoneinfo
 
 AGENCY = "agriculture-department"  # a parent department: its sub-agencies' documents are included
-UA = {"User-Agent": "browser-harness-skill/1.0 (Python urllib)"}
+UA = {"User-Agent": "paddock-skill/1.0 (Python urllib)"}
 API = "https://www.federalregister.gov/api/v1/"
 
 def call(path, params=()):

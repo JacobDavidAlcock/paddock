@@ -1,4 +1,4 @@
-# Vouched (or denounced) users for browser-harness.
+# Vouched (or denounced) users for paddock.
 #
 # See https://github.com/mitchellh/vouch for details.
 #

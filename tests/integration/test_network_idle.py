@@ -1,7 +1,7 @@
 """wait_for_network_idle() against a real headless Chrome and a loopback server.
 
-Set BH_TEST_CHROME to a Chrome/Chromium binary (or have one on PATH); skipped otherwise.
-The browser runs with a temporary profile and the daemon under its own BU_NAME and BH_HOME.
+Set PD_TEST_CHROME to a Chrome/Chromium binary (or have one on PATH); skipped otherwise.
+The browser runs with a temporary profile and the daemon under its own PD_NAME and PD_HOME.
 """
 import json
 import os
@@ -53,18 +53,18 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def _chrome():
-    path = os.environ.get("BH_TEST_CHROME")
+    path = os.environ.get("PD_TEST_CHROME")
     if path:
         return path
     for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
         if found := shutil.which(name):
             return found
-    pytest.skip("no Chrome binary: set BH_TEST_CHROME")
+    pytest.skip("no Chrome binary: set PD_TEST_CHROME")
 
 
 @pytest.fixture(scope="module")
 def harness():
-    """Run a script through the browser-harness CLI against a fresh headless Chrome; returns its last stdout line."""
+    """Run a script through the paddock CLI against a fresh headless Chrome; returns its last stdout line."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     home = tempfile.mkdtemp(prefix="bh-test-")
@@ -78,19 +78,19 @@ def harness():
     while not active_port.exists() and time.time() < deadline:
         time.sleep(0.05)
     port, path = active_port.read_text().split()[:2]
-    env = {**os.environ, "BU_NAME": f"test-{uuid.uuid4().hex[:8]}", "BH_HOME": home, "BH_TAB_MARKER": "0",
-           "BH_TELEMETRY": "0",  # a module fixture: conftest's function-scoped guard is not set up yet
-           "BU_CDP_WS": f"ws://127.0.0.1:{port}{path}"}
+    env = {**os.environ, "PD_NAME": f"test-{uuid.uuid4().hex[:8]}", "PD_HOME": home, "PD_TAB_MARKER": "0",
+           "PD_TELEMETRY": "0",  # a module fixture: conftest's function-scoped guard is not set up yet
+           "PD_CDP_WS": f"ws://127.0.0.1:{port}{path}"}
     base = f"http://127.0.0.1:{server.server_address[1]}"
 
     def run(code):
-        out = subprocess.run([sys.executable, "-m", "browser_harness.run"], input=code.replace("BASE", base),
+        out = subprocess.run([sys.executable, "-m", "paddock.run"], input=code.replace("BASE", base),
                              env=env, capture_output=True, text=True, timeout=60)
         assert out.returncode == 0, out.stderr
         return out.stdout.splitlines()[-1]
 
     yield run
-    subprocess.run([sys.executable, "-c", "from browser_harness.admin import restart_daemon; restart_daemon()"], env=env, timeout=30)
+    subprocess.run([sys.executable, "-c", "from paddock.admin import restart_daemon; restart_daemon()"], env=env, timeout=30)
     chrome.kill()
     server.shutdown()
     shutil.rmtree(home, ignore_errors=True)

@@ -8,7 +8,7 @@ robots.txt (checked 2026-11-02) for `User-agent: *` is `Disallow: /*` with `Allo
 
 - A patent page (`/patent/<publication number>/en`) is server-rendered HTML with schema.org microdata (`itemprop` attributes). Title, bibliographic data, every claim, every citation table and the family tables are all in that one document. No pagination: US7479949B2 lists 1,122 + 1,683 citing documents in one page.
 - The browser block opens one patent page so the tab is on `patents.google.com`, then for each number calls `fetch('/patent/<number>/en')` inside the tab and parses the response with `DOMParser`. It does not read the rendered page: the Polymer app rewrites the DOM without the `itemprop` markup, and it only renders in a visible tab.
-- The same pages return HTTP 200 over plain HTTP with a truthful User-Agent (`browser-harness-skill/1.0 (Python urllib)`). Block 2 parses them with the standard library only and produced a record identical to the browser's, key for key, for US6285999B1 and CN101861562A.
+- The same pages return HTTP 200 over plain HTTP with a truthful User-Agent (`paddock-skill/1.0 (Python urllib)`). Block 2 parses them with the standard library only and produced a record identical to the browser's, key for key, for US6285999B1 and CN101861562A.
 - Counts match what the page shows: the visible "Patent Citations (28)" on US6285999B1 is `citations` (7) + `citations_family` (21), and "Cited By (936)" is `cited_by` (817) + `cited_by_family` (119). CN101861562A: 1,050 and 2,806, also matching.
 - Missing numbers return HTTP 404. A number without a kind code (`US7479949`) returns the granted document (`US7479949B2`). Numbers are case-sensitive: `us6285999b1` is a 404.
 - Pages are large: 0.45 MB (US9876543B2) to 7.9 MB (US7479949B2), mostly image and definition markup. Keep at least 2 s between patents.
@@ -183,7 +183,7 @@ import json, re, time, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
 
 # robots.txt (User-agent: *) allows only /, /advanced, /patent/ and /sitemap/; this only requests /patent/ pages.
-UA = {"User-Agent": "browser-harness-skill/1.0 (Python urllib)", "Accept-Language": "en-US,en;q=0.9"}
+UA = {"User-Agent": "paddock-skill/1.0 (Python urllib)", "Accept-Language": "en-US,en;q=0.9"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 
 class Node:

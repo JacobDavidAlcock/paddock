@@ -1,37 +1,37 @@
 ---
-name: browser-harness
+name: paddock
 description: "Control a real browser via CDP: clicking, typing, navigation, logged-in sessions, JS-rendered or bot-protected pages. Not for plain HTTP fetches of public content - use curl for those."
 ---
 
-# browser-harness
+# paddock
 
 Direct browser control via CDP. For task-specific edits, use `agent-workspace/agent_helpers.py`. For setup, install, or connection problems, read https://github.com/browser-use/browser-harness/blob/main/install.md.
 
 ## When Not to Use
 
-A basic fetch of public information needs no browser. If a plain HTTP request can read it — a public page, an API, docs — use `curl` or your fetch tool, and leave the browser alone. Use browser-harness when the task needs interaction (click, type, navigate), the user's logged-in session, JS rendering, or a bot-protected page. If a direct fetch fails or returns a shell page, then escalate to the browser.
+A basic fetch of public information needs no browser. If a plain HTTP request can read it — a public page, an API, docs — use `curl` or your fetch tool, and leave the browser alone. Use paddock when the task needs interaction (click, type, navigate), the user's logged-in session, JS rendering, or a bot-protected page. If a direct fetch fails or returns a shell page, then escalate to the browser.
 
-Domain skills are off by default. Set `BH_DOMAIN_SKILLS=1` to enable them; see the bottom section.
+Domain skills are off by default. Set `PD_DOMAIN_SKILLS=1` to enable them; see the bottom section.
 
-**If `BH_DOMAIN_SKILLS=1` and the task is site-specific, read every file in the matching `$BH_AGENT_WORKSPACE/domain-skills/<site>/` directory before inventing an approach.**
+**If `PD_DOMAIN_SKILLS=1` and the task is site-specific, read every file in the matching `$PD_AGENT_WORKSPACE/domain-skills/<site>/` directory before inventing an approach.**
 
 ## Usage
 
 ```bash
-browser-harness <<'PY'
+paddock <<'PY'
 print(page_info())
 PY
 ```
 
-- Invoke as `browser-harness`. Use heredocs for multi-line commands.
+- Invoke as `paddock`. Use heredocs for multi-line commands.
 - Helpers are pre-imported. `run.py` calls `ensure_daemon()` before `exec`.
 - You drive only your own tabs. Your first command opens a background tab for you, never the person's. First navigation is `new_tab(url)`; your current tab persists across calls.
 - `list_tabs()` shows each tab's `owner`: `"you"`, `None` (the person's; `switch_tab()` takes it) or `"taken"` (another agent's, off limits). Errors such as `tab-closed` or `tab-taken` say what to do next.
-- Parallel agents and sub-agents each prefix commands with their own `BH_OWNER=<name>`; the same owner means shared tabs.
+- Parallel agents and sub-agents each prefix commands with their own `PD_OWNER=<name>`; the same owner means shared tabs.
 - `mark_tab(tab, "deliverable")` the tabs the person should keep (`"handoff"`: they should act in it now). Call `release_tabs()` only when the whole task is finished and no follow-up or approval is pending: it closes the unmarked tabs you opened and gives back the ones you took. Nothing closes by itself.
 - Everything runs in the background. Call `activate_tab(tab)` only when the user asks to see a tab: it brings Chrome to the front. For a focus-gated page, wrap the step in `cdp("Emulation.setFocusEmulationEnabled", enabled=True)` and disable it in `finally`; if that fails, report it instead of activating.
-- One daemon per browser. Omit `BU_NAME` for the local Chrome. A `BU_NAME` with no browser of its own is treated as `BH_OWNER` on the shared local daemon (own tabs, no extra Allow); `BH_NAMED_LOCAL_DAEMON=1` forces a separate connection, which makes Chrome ask to Allow again. `list_browsers()` shows the running ones; `use_browser(name)` switches for the rest of one call only, so use `BU_NAME=<name>` for later calls.
-- Titles of your tabs start with 🐴 plus your `name_session("...")` name; `BH_TAB_MARKER=0` leaves titles unchanged.
+- One daemon per browser. Omit `PD_NAME` for the local Chrome. A `PD_NAME` with no browser of its own is treated as `PD_OWNER` on the shared local daemon (own tabs, no extra Allow); `PD_NAMED_LOCAL_DAEMON=1` forces a separate connection, which makes Chrome ask to Allow again. `list_browsers()` shows the running ones; `use_browser(name)` switches for the rest of one call only, so use `PD_NAME=<name>` for later calls.
+- Titles of your tabs start with 🐴 plus your `name_session("...")` name; `PD_TAB_MARKER=0` leaves titles unchanged.
 
 ## Page Workflow
 
@@ -91,18 +91,18 @@ If you get stuck on a browser mechanic, check https://github.com/browser-use/bro
 ## Design Constraints
 
 - Coordinate clicks default. CDP mouse events pass through iframes/shadow/cross-origin at the compositor level.
-- Keep the connection model simple: use the default daemon, `BU_NAME`, `BU_CDP_URL`, `BU_CDP_WS`, or `start_remote_daemon(...)`.
-- `BH_IDLE_TIMEOUT=<seconds>` makes a daemon exit after that long with no request (0 = never). Default: 30 min when spawned with `BH_OWNS_BROWSER=1` for a `BU_CDP_*` browser you launched for it (that browser is closed too), never otherwise. A user's Chrome is never closed, but its next daemon asks for Allow again.
-- Trusted orchestrators can set `BH_OPEN_LIVE_URL=0` while provisioning a Cloud
+- Keep the connection model simple: use the default daemon, `PD_NAME`, `PD_CDP_URL`, `PD_CDP_WS`, or `start_remote_daemon(...)`.
+- `PD_IDLE_TIMEOUT=<seconds>` makes a daemon exit after that long with no request (0 = never). Default: 30 min when spawned with `PD_OWNS_BROWSER=1` for a `PD_CDP_*` browser you launched for it (that browser is closed too), never otherwise. A user's Chrome is never closed, but its next daemon asks for Allow again.
+- Trusted orchestrators can set `PD_OPEN_LIVE_URL=0` while provisioning a Cloud
   daemon to keep its interactive live-view URL from being printed or opened.
   The URL is still created and returned by `start_remote_daemon()`; callers must
   avoid logging or serializing that returned field.
 - Trusted orchestrators that already provisioned an exact named daemon can set
-  `BH_REQUIRE_EXISTING_DAEMON=1`. Each CLI call then health-checks and reuses
+  `PD_REQUIRE_EXISTING_DAEMON=1`. Each CLI call then health-checks and reuses
   that daemon or fails closed; it never auto-starts or discovers another Chrome.
-- Orchestrators that spawn a daemon can pass `BH_OWNER_PID=<pid>` in its env.
+- Orchestrators that spawn a daemon can pass `PD_OWNER_PID=<pid>` in its env.
   The daemon then exits, and stops its cloud browser, when that process dies.
-- Core helpers stay short. Put task-specific helper additions in `$BH_AGENT_WORKSPACE/agent_helpers.py`.
+- Core helpers stay short. Put task-specific helper additions in `$PD_AGENT_WORKSPACE/agent_helpers.py`.
 
 ## Feedback
 
@@ -124,7 +124,7 @@ prints `Not sent: telemetry is off (...)`; with `BROWSER_USE_OFFLINE=1` it print
 sent.`), at most 3 times per hour:
 
 ```bash
-browser-harness feedback --category other "kind: integration_report
+paddock feedback --category other "kind: integration_report
 Built: ...
 Tested: ...
 Worked: ...
@@ -144,15 +144,15 @@ on.
 
 - `chrome://inspect/#remote-debugging` must be enabled for local Chrome control. When the harness has to relaunch a closed Chrome it ticks that box itself (Local State) and launches in the background, so setup needs no click there.
 - Chrome shows one "Allow remote debugging?" dialog per browser-level connection and that dialog brings Chrome to the front by design (Chromium `DevToolsConnectionDialog` calls `Activate()`). The floor is one Allow per Chrome run. Every extra daemon connection (a named local daemon, a daemon restart, `--reload`) is one more dialog and one more focus steal, and a dialog whose connection died stays on screen until dismissed.
-- On macOS, if local Chrome shows an "Allow remote debugging?" popup, call `mac-approve` once with the same `BU_NAME` while the original browser command waits. Do not poll or rerun the browser command; remote and cloud browsers do not use this helper.
+- On macOS, if local Chrome shows an "Allow remote debugging?" popup, call `mac-approve` once with the same `PD_NAME` while the original browser command waits. Do not poll or rerun the browser command; remote and cloud browsers do not use this helper.
 - Omnibox popups are not real work tabs.
 - CDP target order is not Chrome's visible tab-strip order.
-- `BU_CDP_URL` is an HTTP DevTools endpoint; the daemon resolves it to WebSocket.
-- Navigation and `js()` wait up to 30 s for the browser; other calls 5 s. On a very slow remote browser set `BH_IPC_TIMEOUT=<seconds>` to raise the 30 s.
+- `PD_CDP_URL` is an HTTP DevTools endpoint; the daemon resolves it to WebSocket.
+- Navigation and `js()` wait up to 30 s for the browser; other calls 5 s. On a very slow remote browser set `PD_IPC_TIMEOUT=<seconds>` to raise the 30 s.
 - Ask before leaving cloud browsers running; stop them with `stop_remote_daemon(name)` or `PATCH /browsers/{id} {"action":"stop"}`.
 
 ## Domain Skills
 
-Only applies when `BH_DOMAIN_SKILLS=1`. Otherwise ignore domain skills.
+Only applies when `PD_DOMAIN_SKILLS=1`. Otherwise ignore domain skills.
 
-When enabled, search `$BH_AGENT_WORKSPACE/domain-skills/<host>/` before inventing an approach. `goto_url(...)` returns up to 10 skill filenames for the navigated host.
+When enabled, search `$PD_AGENT_WORKSPACE/domain-skills/<host>/` before inventing an approach. `goto_url(...)` returns up to 10 skill filenames for the navigated host.

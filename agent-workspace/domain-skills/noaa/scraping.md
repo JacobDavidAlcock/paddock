@@ -29,7 +29,7 @@ DATUM, UNITS = "MLLW", "english"  # MLLW = chart datum (heights in feet above me
 HOST = "https://api.tidesandcurrents.noaa.gov"
 DATA = HOST + "/api/prod/datagetter"
 META = HOST + "/mdapi/prod/webapi/"
-APP = "browser-harness-skill"  # the docs ask automated users to name themselves in `application`
+APP = "paddock-skill"  # the docs ask automated users to name themselves in `application`
 PAUSE = 2.0  # the docs ask for sleeps between calls (throttling per customer, no published number)
 
 def on_coops_tab():
@@ -139,7 +139,7 @@ import json, time, urllib.error, urllib.parse, urllib.request
 # Station IDs are easy to mix up: 8454000 is Providence, RI, not New York. Check the name the API returns.
 STATIONS = {"8518750": "The Battery", "8454000": "Providence", "8443970": "Boston", "9414290": "San Francisco"}
 
-UA = {"User-Agent": "browser-harness-skill/1.0 (Python urllib)"}
+UA = {"User-Agent": "paddock-skill/1.0 (Python urllib)"}
 HOST = "https://api.tidesandcurrents.noaa.gov"
 PAUSE = 2.0  # the docs ask for sleeps between calls
 
@@ -158,7 +158,7 @@ def call(url):
 
 def tides(station, **extra):
     q = {"date": "today", "station": station, "product": "predictions", "datum": "MLLW", "time_zone": "lst_ldt",
-         "interval": "hilo", "units": "english", "application": "browser-harness-skill", "format": "json", **extra}
+         "interval": "hilo", "units": "english", "application": "paddock-skill", "format": "json", **extra}
     q = {k: v for k, v in q.items() if v is not None}  # pass datum=None to drop it
     return call(HOST + "/api/prod/datagetter?" + urllib.parse.urlencode(q))
 
@@ -200,7 +200,7 @@ subordinate station, hilo    HTTP 200  4 predictions
 ST=8518750   # The Battery, NY
 BEGIN=$(TZ=America/New_York date +%Y%m%d)
 END=$(TZ=America/New_York date -v+6d +%Y%m%d 2>/dev/null || TZ=America/New_York date -d '+6 days' +%Y%m%d)   # BSD or GNU date
-curl -sS --fail "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?begin_date=$BEGIN&end_date=$END&station=$ST&product=predictions&datum=MLLW&time_zone=lst_ldt&interval=hilo&units=english&application=browser-harness-skill&format=csv" \
+curl -sS --fail "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?begin_date=$BEGIN&end_date=$END&station=$ST&product=predictions&datum=MLLW&time_zone=lst_ldt&interval=hilo&units=english&application=paddock-skill&format=csv" \
   | awk -F, 'NR==1 {next} {split($1, a, " "); if (a[1] != d) {if (d) print line; d = a[1]; line = d} line = line sprintf("  %s %s %5.2f", $3, a[2], $2)} END {print line}'
 ```
 

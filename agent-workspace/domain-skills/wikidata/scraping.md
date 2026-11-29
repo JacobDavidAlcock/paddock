@@ -252,7 +252,7 @@ from urllib.parse import urlencode
 BASE = "https://www.wikidata.org"
 # Wikimedia asks API clients to identify themselves; from a browser, Api-User-Agent is the header for that.
 # The browser's own User-Agent is left untouched.
-HEADERS = {"Api-User-Agent": "browser-harness-wikidata-skill/1.0 (https://github.com/browser-use/browser-harness)"}
+HEADERS = {"Api-User-Agent": "paddock-wikidata-skill/1.0 (https://github.com/browser-use/browser-harness)"}
 
 # Same-origin fetch() needs a tab on www.wikidata.org; /wiki/Wikidata:Main_Page is allowed by robots.txt.
 new_tab(BASE + "/wiki/Wikidata:Main_Page")
@@ -466,7 +466,7 @@ from urllib.parse import urlencode
 WDQS = "https://query.wikidata.org"
 HEADERS = {"Accept": "application/sparql-results+json",
            "Content-Type": "application/x-www-form-urlencoded",
-           "Api-User-Agent": "browser-harness-wikidata-skill/1.0 (https://github.com/browser-use/browser-harness)"}
+           "Api-User-Agent": "paddock-wikidata-skill/1.0 (https://github.com/browser-use/browser-harness)"}
 
 # The query UI at query.wikidata.org/ is allowed by robots.txt; fetch() from it to /sparql is same-origin.
 new_tab(WDQS + "/")

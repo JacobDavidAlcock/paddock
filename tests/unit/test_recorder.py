@@ -1,7 +1,7 @@
 import base64
 import json
 
-from browser_harness import helpers, recorder
+from paddock import helpers, recorder
 
 
 class _FakeCDP:
@@ -99,13 +99,13 @@ def test_frame_error_stays_useful_for_a_message_less_exception(tmp_path, monkeyp
 def test_each_owner_has_its_own_active_recording(tmp_path, monkeypatch):
     """Agents sharing the default daemon recorded into each other's recording."""
     monkeypatch.setattr(recorder, "_recordings_root", lambda: tmp_path)
-    monkeypatch.delenv("BU_NAME", raising=False)
+    monkeypatch.delenv("PD_NAME", raising=False)
     markers = {}
     for owner in ("agent-a", "agent b/..", None):
-        for k in ("BH_OWNER", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        for k in ("PD_OWNER", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
             monkeypatch.delenv(k, raising=False)
         if owner:
-            monkeypatch.setenv("BH_OWNER", owner)
+            monkeypatch.setenv("PD_OWNER", owner)
         markers[owner] = recorder._marker().name
 
     assert markers == {"agent-a": ".active-default-agent-a", "agent b/..": ".active-default-agent_b___", None: ".active-default"}

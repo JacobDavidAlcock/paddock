@@ -92,11 +92,11 @@ def test_solve_captcha_tool_waits_for_the_solver(monkeypatch):
 
 @pytest.fixture
 def reports(monkeypatch, tmp_path):
-    from browser_harness import report, telemetry
+    from paddock import report, telemetry
 
-    for name in ("BH_TELEMETRY", "BROWSER_HARNESS_TELEMETRY", "ANONYMIZED_TELEMETRY", "BROWSER_USE_OFFLINE", "BROWSER_USE_ZDR"):
+    for name in ("PD_TELEMETRY", "PADDOCK_TELEMETRY", "ANONYMIZED_TELEMETRY", "BROWSER_USE_OFFLINE", "BROWSER_USE_ZDR"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("BH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PD_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(mcp_server, "_reports_sent", {"run": 0, "feedback": 0})
     events = []
     monkeypatch.setattr(telemetry, "_sink", {})

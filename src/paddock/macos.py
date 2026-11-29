@@ -109,7 +109,7 @@ def _accessibility_trusted():
 
 
 _ACCESSIBILITY_DETAIL = (
-    "allow the app launching browser-harness (for example Terminal, iTerm, or Codex) "
+    "allow the app launching paddock (for example Terminal, iTerm, or Codex) "
     "in System Settings > Privacy & Security > Accessibility"
 )
 
@@ -140,7 +140,7 @@ def approve_remote_debugging() -> tuple[str, str | None]:
         return (
             "setup-required",
             'first enable "Allow remote debugging for this browser instance" at '
-            "chrome://inspect/#remote-debugging, then run `browser-harness mac-approve` again",
+            "chrome://inspect/#remote-debugging, then run `paddock mac-approve` again",
         )
 
     if _accessibility_trusted() is False:
@@ -178,14 +178,14 @@ def approve_remote_debugging() -> tuple[str, str | None]:
             return "ready", None
         return (
             "not-found",
-            "retry the browser command and run `browser-harness mac-approve` when the prompt appears",
+            "retry the browser command and run `paddock mac-approve` when the prompt appears",
         )
     return "error", f"unexpected osascript result: {status or '<empty>'}"
 
 
 def run_cli(args: list[str]) -> int:
     if args:
-        print("usage: browser-harness mac-approve", flush=True)
+        print("usage: paddock mac-approve", flush=True)
         return 2
 
     status, detail = approve_remote_debugging()

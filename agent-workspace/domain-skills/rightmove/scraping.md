@@ -17,14 +17,14 @@ robots.txt (checked 2026-10-23) allows `/property-for-sale/find.html`, `/propert
 
 ### 1. Location lookup + paginated listings (plain HTTP, no browser)
 
-Plain Python, runs with `python3` or inside `browser-harness`. `scrape()` returns why it stopped: `last_page` (a successful page had no `next`), `max_pages` (your limit, more pages exist) or `rightmove_page_cap` (page 42 reached, `resultCount` is larger). Failed requests are retried, then raise; they never look like the end of the results.
+Plain Python, runs with `python3` or inside `paddock`. `scrape()` returns why it stopped: `last_page` (a successful page had no `next`), `max_pages` (your limit, more pages exist) or `rightmove_page_cap` (page 42 reached, `resultCount` is larger). Failed requests are retried, then raise; they never look like the end of the results.
 
 ```python
 import re, json, time, gzip, email.utils, urllib.parse, urllib.request, urllib.error
 from datetime import timezone
 
 HEADERS = {
-    "User-Agent": "browser-harness-rightmove-skill/1.0 (+https://github.com/browser-use/browser-harness)",  # truthful client UA
+    "User-Agent": "paddock-rightmove-skill/1.0 (+https://github.com/browser-use/browser-harness)",  # truthful client UA
     "Accept-Language": "en-GB,en;q=0.9",
     "Accept-Encoding": "gzip",
 }
