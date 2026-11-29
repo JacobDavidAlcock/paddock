@@ -58,7 +58,7 @@ def test_each_call_runs_on_its_own_tab_and_leaves_none_behind(monkeypatch):
 
 def test_new_tab_returns_the_handle_other_tools_take(monkeypatch):
     monkeypatch.setattr(mcp_server, "ensure_daemon", lambda: None)
-    monkeypatch.setattr(mcp_server, "new_tab", lambda url: "t4")
+    monkeypatch.setattr(mcp_server, "new_tab", lambda url, **kw: "t4")
     result = _call_tool("browser_new_tab", {"url": "https://example.com"})
     assert result.content[0].text == '{"tab": "t4"}'
     tools = asyncio.run(mcp_server.SERVER.list_tools())
@@ -73,9 +73,14 @@ def test_prints_inside_a_tool_go_to_stderr_never_the_protocol(monkeypatch, capsy
     proxy = mcp_server._ToolPrintsToStderr(real)
     monkeypatch.setattr(sys, "stdout", proxy)
     monkeypatch.setattr(mcp_server, "ensure_daemon", lambda: None)
-    monkeypatch.setattr(mcp_server, "new_tab", lambda url: print("tab t4") or "t4")
+    monkeypatch.setattr(mcp_server, "new_tab", lambda url, **kw: print("tab t4") or "t4")
     _call_tool("browser_new_tab", {"url": "https://example.com"})
     print("outside a tool")
     assert real.getvalue() == "outside a tool\n"
     assert "tab t4" in capsys.readouterr().err
     assert proxy.buffer is real.buffer
+
+
+def test_the_server_tells_agents_when_to_use_it():
+    text = mcp_server.INSTRUCTIONS.lower()
+    assert "browser harness" in text and "logged-in" in text and "claude in chrome" in text

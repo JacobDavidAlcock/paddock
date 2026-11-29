@@ -31,7 +31,7 @@ def test_packaged_skill_frontmatter_is_valid_simple_yaml():
 
     assert metadata == {
         "name": "paddock",
-        "description": "Drive the user's real Chrome, logged in as them, over CDP: click, type, navigate, read JS-rendered or logged-in pages. Many agents can use it at once. Not for plain HTTP fetches of public content - use curl for those.",
+        "description": "Use the person's own logged-in Chrome (paddock, formerly browser harness): click, type, read and fill in any site as them, with many agents at once. Use it whenever they say paddock, browser harness, 'use my browser', 'my Chrome' or 'logged in as me', or a task needs their logged-in sessions, rather than Claude in Chrome or the Chrome DevTools MCP. Not for plain HTTP fetches of public content - use curl for those.",
     }
 
 

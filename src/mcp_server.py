@@ -28,6 +28,7 @@ from PIL import Image
 from paddock.admin import ensure_daemon
 from paddock import helpers
 from paddock.helpers import (
+    ask_human,
     capture_screenshot,
     cdp,
     click,
@@ -42,9 +43,12 @@ from paddock.helpers import (
     mark_tab,
     name_session,
     new_tab,
+    observe,
     page_info,
     press_key,
+    read,
     release_tabs,
+    responses,
     scroll,
     snapshot,
     start_recording,
@@ -57,7 +61,16 @@ from paddock.helpers import (
     wait_for_load,
 )
 
-SERVER = MCPServer("paddock")
+INSTRUCTIONS = (
+    "Paddock drives the person's own logged-in Chrome: their real profile, sessions and cookies. Use these tools "
+    "whenever they say paddock, browser harness, 'use my browser', 'my Chrome' or 'logged in as me', or a task "
+    "needs their logged-in sessions, rather than Claude in Chrome or the Chrome DevTools MCP. Start with "
+    "browser_new_tab and pass the `tab` it returns on every call: other agents share this browser. Look with "
+    "browser_snapshot, act with browser_click_ref (it returns what changed), read with browser_read or "
+    "browser_responses. Logins, MFA and CAPTCHAs: browser_ask_human. Nothing is sent anywhere but the sites you visit."
+)
+
+SERVER = MCPServer("paddock", instructions=INSTRUCTIONS)
 
 
 def _normalize(value: Any) -> Any:
@@ -155,9 +168,11 @@ def _tool(fn):
 
 
 @_tool
-def browser_new_tab(url: str = "about:blank"):
-    """Open a background tab, optionally at `url`. Returns its handle `tab` ("t3"): pass it to every other tool."""
-    return {"tab": new_tab(url)}
+def browser_new_tab(url: str = "about:blank", context: str | None = None, task: str | None = None):
+    """Open a background tab in the person's own logged-in Chrome, optionally at `url`. Returns its handle `tab`
+    ("t3"): pass it to every other tool. context="fresh": none of their logins; context="<name>": a separate
+    profile reused by name (a second account). task: a tag for browser_release_tabs."""
+    return {"tab": new_tab(url, context=context, task=task)}
 
 
 @_tool
@@ -186,10 +201,35 @@ def browser_snapshot(diff: bool = False, tab: str | None = None):
 
 
 @_tool
-def browser_click_ref(ref: str, tab: str | None = None):
-    """Click the element `ref` ("r12") from the last browser_snapshot."""
-    click(ref)
-    return {"ok": True}
+def browser_click_ref(ref: str, observe: bool = True, tab: str | None = None):
+    """Click the element `ref` ("r12", "f1:r3") from browser_snapshot like a person: waits until it is clickable,
+    then returns what changed on the page. Payment clicks wait for the person's approval."""
+    return {"changed": click(ref, observe=observe)}
+
+
+@_tool
+def browser_observe(tab: str | None = None):
+    """Let the page react to the last action, then return what changed since the last snapshot."""
+    return {"changed": observe()}
+
+
+@_tool
+def browser_read(limit: int = 20000, tab: str | None = None):
+    """The page's main content as markdown (headings, text, lists, links, tables): for reading and extraction."""
+    return {"markdown": read(limit=limit)}
+
+
+@_tool
+def browser_responses(match: str = "", limit: int = 5, tab: str | None = None):
+    """The newest fetch/XHR responses whose url contains `match`, JSON bodies parsed: the data the page loaded."""
+    return responses(match, limit=limit)
+
+
+@_tool
+def browser_ask_human(message: str, timeout: float = 100, tab: str | None = None):
+    """Hand the tab to the person (a login, MFA, a CAPTCHA, a choice only they can make) and wait for their answer.
+    On still-waiting, call it again with the same message."""
+    return ask_human(message, timeout=timeout)
 
 
 @_tool
@@ -262,9 +302,9 @@ def browser_mark_tab(mark: str | None, tab: str | None = None):
 
 
 @_tool
-def browser_release_tabs(tabs: list[str] | None = None, tab: str | None = None):
+def browser_release_tabs(tabs: list[str] | None = None, task: str | None = None, tab: str | None = None):
     """Call when done: the unmarked tabs you opened close, the others are given back and stay open."""
-    return release_tabs(*(tabs or ([tab] if tab else [])))
+    return release_tabs(*(tabs or ([tab] if tab else [])), task=task)
 
 
 @_tool
