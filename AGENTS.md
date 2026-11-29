@@ -33,9 +33,9 @@ From a **git checkout** (no global install required for local testing):
 # doctor — install/daemon/browser state
 ./paddock --doctor
 
-# smoke — CDP attach + page_info (Chrome remote debugging must be allowed)
+# smoke — CDP attach + a tab (Chrome remote debugging must be allowed); prints "tab t1"
 ./paddock <<'PY'
-print(new_tab('about:blank'))
+new_tab('about:blank')
 PY
 
 # unit tests (no live browser)
@@ -45,8 +45,23 @@ uv run --with pytest python -m pytest tests/unit -q
 ./paddock --reload
 ```
 
+On Windows, `./paddock` works in Git Bash (the shell Claude Code uses). In PowerShell, use `.venv\Scripts\paddock.exe`
+(created by the first `uv run`), set `$OutputEncoding` to UTF-8 before piping a script, and set env vars with `$env:`:
+
+```powershell
+.venv\Scripts\paddock.exe --doctor
+$OutputEncoding = [Text.UTF8Encoding]::new()
+"new_tab('about:blank')" | .venv\Scripts\paddock.exe
+$env:PD_TEST_CHROME = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+uv run --with pytest --with mcp python -m pytest tests/integration -q
+```
+
 Notes:
 - `./paddock` = local tree launcher. Agents/docs outside this repo use the installed `paddock` command.
+- Windows is a first-class platform: test changes there too. Use uv's or python.org's Python, not the Microsoft
+  Store one (it starts about twice as slowly, on every call). The warm interpreter is a pool of workers there, not fork.
+- Requires Python 3.11+: no 3.12-only syntax (a backslash inside an f-string expression, for one).
+- The daemon's log is `<PD_HOME>/tmp/pd-<name>.log`; the previous daemon's is `pd-<name>.log.1`.
 - Integration tests under `tests/integration/` may need a live browser/CDP — prefer unit + doctor for routine PR gates.
 - First-time install / blocked Chrome: follow `install.md` (`chrome://inspect/#remote-debugging`).
 - Integration tests: `PD_TEST_CHROME=/path/to/chrome uv run --with pytest python -m pytest tests/integration -q`.
@@ -54,7 +69,9 @@ Notes:
 # Invariants
 - Nothing leaves the machine except the browser's own traffic (`tests/unit/test_privacy.py`).
 - Nothing the page can observe: no title edits, no `Runtime.enable`, harness JS in an isolated world, no extra headers
-  (`tests/integration/test_snapshot.py::test_the_page_sees_no_harness`).
+  (`tests/integration/test_snapshot.py::test_the_page_sees_no_harness`). Two deliberate exceptions: agent tabs report
+  themselves visible and focused, as a tab the person is looking at would (focus emulation, so Chrome does not throttle
+  them; `PD_KEEP_ACTIVE=0` turns it off), and `console_log(start=True)` enables Runtime on its tab until stopped.
 - A script drives only the tab it names; `bench/parallel.py --identity subagent` stays at 0 errors.
 
 # Security

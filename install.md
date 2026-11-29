@@ -14,7 +14,7 @@ From a checkout of this repository:
 ```bash
 uv tool install --python 3.12 --force -e /path/to/paddock
 paddock <<'PY'
-print(new_tab("about:blank"))
+new_tab("about:blank")
 PY
 ```
 
@@ -26,7 +26,7 @@ instead, and set `$OutputEncoding` first: PowerShell 5.1 otherwise turns every n
 ```powershell
 $OutputEncoding = [Text.UTF8Encoding]::new()
 @'
-print(new_tab("about:blank"))
+new_tab("about:blank")
 '@ | paddock
 ```
 
