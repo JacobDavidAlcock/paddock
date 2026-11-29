@@ -72,7 +72,8 @@ def test_secrets_init_creates_a_private_file_and_ignores_it(tmp_path):
     assert made and f == tmp_path / ".paddock" / ".env"
     if sys.platform == "win32":  # mode bits mean nothing there: only this user is on the ACL, nothing inherited
         acl = subprocess.run(["icacls", str(f)], capture_output=True, text=True).stdout
-        aces = dict(a.rsplit(":", 1) for a in acl.split(str(f), 1)[1].split("Successfully")[0].split())
+        # one entry a line ("NT AUTHORITY\SYSTEM:(F)": names can hold spaces)
+        aces = dict(l.strip().rsplit(":", 1) for l in acl.split(str(f), 1)[1].split("Successfully")[0].splitlines() if l.strip())
         mine = [who for who in aces if who.endswith("\\" + os.environ["USERNAME"])]
         assert mine and aces[mine[0]] == "(F)", acl  # full control for its owner
         assert set(aces) - set(mine) <= {"NT AUTHORITY\\SYSTEM", "BUILTIN\\Administrators"}, acl  # nobody else
