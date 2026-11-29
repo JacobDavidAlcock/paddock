@@ -213,6 +213,16 @@ class _Browser:
         if method == "Page.createIsolatedWorld":
             self.n += 1
             return {"executionContextId": 100 + self.n}
+        if method == "Target.createBrowserContext":
+            self.n += 1
+            self.contexts = getattr(self, "contexts", []) + [f"ctx{self.n}"]
+            return {"browserContextId": f"ctx{self.n}"}
+        if method == "Target.getBrowserContexts":
+            return {"browserContextIds": getattr(self, "contexts", [])}
+        if method == "Page.getLayoutMetrics":
+            return {"cssVisualViewport": {"pageX": 0, "pageY": 0, "clientWidth": 800, "clientHeight": 600}}
+        if method == "Page.captureScreenshot":
+            return {"data": "anBn"}
         return {}
 
     def sent(self, method):
@@ -834,3 +844,198 @@ def test_detached_child_sessions_are_forgotten():
     d._record_event("Target.attachedToTarget", {"sessionId": "child", "targetInfo": {"targetId": "f"}}, s1)
     d._record_event("Target.detachedFromTarget", {"sessionId": "child"}, s1)
     assert "child" not in d.by_session and d.by_session[s1] == "t1"
+
+
+# --- journal, the person, tasks, contexts, guardrails, frames ---
+
+
+def test_every_action_is_journaled_without_typed_text(monkeypatch):
+    d = _daemon()
+    _run(d, meta("new_tab"), req("t1", "Page.navigate", url="https://a.example/"), req("t1", text="hunter2"),
+         req("t1", "Input.dispatchMouseEvent", type="mousePressed", x=10, y=20), meta("drain_events", tab="t1"))
+    [r] = _run(d, meta("journal", tab="t1"))
+    rows = [(e["do"], e["what"]) for e in r["journal"]]
+    assert rows == [("new_tab", ""), ("Page.navigate", "https://a.example/"), ("Input.insertText", "7 chars"),
+                    ("Input.dispatchMouseEvent", "mousePressed 10,20")]
+    assert "hunter2" not in json.dumps(r)
+
+
+def test_the_journal_is_written_to_a_daily_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon.paths, "tmp_dir", lambda: tmp_path)
+    d = _daemon()
+    d._open_journal()
+    _run(d, meta("new_tab"), req("t1", "Page.navigate", url="https://a.example/"))
+    [f] = list((tmp_path / "journal").glob("*.jsonl"))
+    lines = [json.loads(l) for l in f.read_text().splitlines()]
+    assert [l["do"] for l in lines] == ["new_tab", "Page.navigate"] and lines[1]["tab"] == "t1"
+
+
+def test_a_paused_tab_refuses_agents_but_not_the_person():
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    assert _run(d, {**meta("pause", tab="t1"), "person": True})[0]["paused"] is True
+    assert _run(d, req("t1"))[0]["error"].startswith("tab-paused:")
+    assert "data" in _run(d, {**meta("thumb", tab="t1"), "person": True})[0]
+    _run(d, {**meta("resume", tab="t1"), "person": True})
+    assert _run(d, req("t1")) == [{"result": {}}]
+
+
+def test_ask_waits_for_the_persons_answer(monkeypatch):
+    notes = []
+    monkeypatch.setattr(daemon, "_notify", notes.append)
+    d = _daemon()
+    _run(d, meta("new_tab"), meta("name_session", tab="t1", name="shop"))
+    [a] = _run(d, {**meta("ask", tab="t1", message="Place the order?"), "kind": "approve"})
+    assert notes == ["shop (t1): Place the order?"]
+    assert _run(d, meta("ask_status", tab="t1"))[0]["ask"]["answer"] is None
+    assert _run(d, meta("tabs"))[0]["tabs"][0]["ask"] == {"id": a["ask"], "kind": "approve", "message": "Place the order?"}
+    _run(d, {**meta("answer", tab="t1", answer="deny", note="too expensive"), "person": True})
+    st = _run(d, meta("ask_status", tab="t1"))[0]["ask"]
+    assert (st["answer"], st["note"]) == ("deny", "too expensive")
+
+
+def test_release_by_task_or_by_the_session_that_opened_them():
+    d = _daemon(PERSON)
+    _run(d, meta("new_tab", task="checkout"), meta("new_tab", task="research"), meta("new_tab", owner="other-session"))
+    assert _run(d, meta("release_tabs", task="checkout"))[0] == {"released": {"t1": "closed"}}
+    assert _run(d, meta("release_tabs", release_owner=SESSION))[0] == {"released": {"t2": "closed"}}
+    assert not d.tabs["t3"].gone
+
+
+def test_new_tab_in_a_fresh_or_named_context():
+    d = _daemon()
+    a, b, c = _run(d, meta("new_tab", context="fresh"), meta("new_tab", context="work"), meta("new_tab", context="work"))
+    creates = [p for m, p, _s in d.cdp.calls if m == "Target.createTarget"]
+    assert creates[0]["browserContextId"] != creates[1]["browserContextId"] == creates[2]["browserContextId"]
+    assert d.tabs["t2"].context == "work" and _run(d, meta("contexts"))[0] == {"contexts": ["work"]}
+    d._record_event("Target.targetDestroyed", {"targetId": a["target_id"]})
+    asyncio.run(asyncio.sleep(0))  # the dispose task is fire-and-forget
+
+
+def test_deny_and_allow_lists(monkeypatch):
+    monkeypatch.setenv("PD_DENY", "bank.com")
+    assert daemon.policy_error("https://login.bank.com/x").startswith("blocked-domain: login.bank.com is in PD_DENY")
+    assert daemon.policy_error("https://notbank.com/") is None
+    monkeypatch.setenv("PD_ALLOW", "github.com, *.example.org")
+    assert daemon.policy_error("https://github.com/") is None and daemon.policy_error("https://a.example.org/") is None
+    assert "not in PD_ALLOW" in daemon.policy_error("https://evil.test/")
+    assert daemon.policy_error("about:blank") is None
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    assert _run(d, req("t1", "Page.navigate", url="https://evil.test/"))[0]["error"].startswith("blocked-domain:")
+
+
+def test_a_link_to_a_denied_site_is_left_and_reported_once(monkeypatch):
+    monkeypatch.setenv("PD_DENY", "bank.com")
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    sid = d.tabs["t1"].session
+
+    async def go():
+        d._record_event("Page.frameNavigated", {"frame": {"id": "tab-1", "url": "https://bank.com/"}}, sid)
+        await asyncio.sleep(0)
+    asyncio.run(go())
+    assert ("Page.navigate", {"url": "about:blank"}, sid) in d.cdp.calls
+    assert "The page was left" in _run(d, req("t1"))[0]["error"]
+    assert _run(d, req("t1")) == [{"result": {}}]
+
+
+def test_read_only_mode_blocks_input(monkeypatch):
+    monkeypatch.setenv("PD_READONLY", "1")
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    assert _run(d, req("t1"))[0]["error"].startswith("read-only:")
+    assert _run(d, req("t1", "DOM.getDocument")) == [{"result": {}}]
+
+
+def test_responses_keep_fetches_of_their_tab():
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    sid = d.tabs["t1"].session
+    for i, (typ, url) in enumerate([("Fetch", "https://a/api/orders"), ("Image", "https://a/x.png"), ("XHR", "https://a/api/me")]):
+        d._record_event("Network.responseReceived", {"requestId": f"r{i}", "type": typ,
+                                                     "response": {"url": url, "status": 200, "mimeType": "application/json"}}, sid)
+    [r] = _run(d, meta("responses", tab="t1", match="/api/"))
+    assert [x["id"] for x in r["responses"]] == ["r2", "r0"]
+
+
+def test_cross_site_iframes_are_numbered_and_keep_one_world():
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    s1 = d.tabs["t1"].session
+    d._record_event("Target.attachedToTarget", {"sessionId": "child", "targetInfo": {"targetId": "fr", "type": "iframe"}}, s1)
+    d.info["fr"] = {"targetId": "fr", "type": "iframe", "url": "https://pay.example/"}
+    assert _run(d, meta("frames", tab="t1"))[0] == {"frames": [{"frame": "f1", "session": "child", "target": "fr",
+                                                                  "url": "https://pay.example/"}]}
+    ev = {**req(None, "Runtime.evaluate", expression="1"), "session_id": "child", "world": "isolated", "frame": "fr"}
+    _run(d, ev, ev)
+    assert len([1 for m, _p, s in d.cdp.calls if m == "Page.createIsolatedWorld" and s == "child"]) == 1
+    d._record_event("Target.detachedFromTarget", {"sessionId": "child"}, s1)
+    assert d.tabs["t1"].frames == {} and d.tabs["t1"].child_worlds == {}
+
+
+# --- second review ---
+
+
+def test_an_answer_to_an_old_question_is_refused(monkeypatch):
+    monkeypatch.setattr(daemon, "_notify", lambda m: None)
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    [old] = _run(d, {**meta("ask", tab="t1", message="Pay $5?"), "kind": "approve"})
+    [new] = _run(d, {**meta("ask", tab="t1", message="Pay $500?"), "kind": "approve"})
+    assert old["ask"] != new["ask"]
+    [r] = _run(d, {**meta("answer", tab="t1", answer="approve", ask=old["ask"]), "person": True})
+    assert r["error"].startswith("question-changed:") and "Pay $500?" in r["error"]
+    assert d.tabs["t1"].ask["answer"] is None
+    assert _run(d, {**meta("answer", tab="t1", answer="deny", ask=new["ask"]), "person": True})[0]["answer"] == "deny"
+    assert _run(d, {**meta("answer", tab="t1", answer="approve", ask=new["ask"]), "person": True})[0]["error"].startswith("no-question")
+
+
+def test_asking_works_on_a_paused_tab(monkeypatch):
+    monkeypatch.setattr(daemon, "_notify", lambda m: None)
+    d = _daemon()
+    _run(d, meta("new_tab"), {**meta("pause", tab="t1"), "person": True})
+    assert "ask" in _run(d, meta("ask", tab="t1", message="Done yet?"))[0]
+
+
+def test_the_site_limit_never_moves_the_person_off_a_page(monkeypatch):
+    monkeypatch.setattr(daemon, "_notify", lambda m: None)
+    monkeypatch.setenv("PD_ALLOW", "app.example.com")
+    d = _daemon()
+    _run(d, meta("new_tab"), meta("ask", tab="t1", message="Please log in"))
+    sid = d.tabs["t1"].session
+
+    async def go():
+        d._record_event("Page.frameNavigated", {"frame": {"id": "tab-1", "url": "https://sso.idp.test/login"}}, sid)
+        await asyncio.sleep(0)
+    asyncio.run(go())
+    assert ("Page.navigate", {"url": "about:blank"}, sid) not in d.cdp.calls and d.tabs["t1"].blocked is None
+
+
+def test_read_only_also_blocks_select_and_dialogs(monkeypatch):
+    monkeypatch.setenv("PD_READONLY", "1")
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    sel = req("t1", "Runtime.evaluate", expression='((ref, action, text) => {\n})("r3", "select", "UK")')
+    assert _run(d, sel)[0]["error"].startswith("read-only:")
+    assert _run(d, req("t1", "Page.handleJavaScriptDialog", accept=True))[0]["error"].startswith("read-only:")
+    look = req("t1", "Runtime.evaluate", expression='((ref, action, text) => {\n})("r3", "point", null)')
+    assert _run(d, look) == [{"result": {}}]
+
+
+def test_a_pause_holds_on_iframe_sessions_too():
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    d._record_event("Target.attachedToTarget", {"sessionId": "child", "targetInfo": {"targetId": "fr", "type": "iframe"}},
+                    d.tabs["t1"].session)
+    _run(d, {**meta("pause", tab="t1"), "person": True})
+    r = _run(d, {**req(None, "Input.dispatchMouseEvent", type="mousePressed", x=1, y=1), "session_id": "child"})
+    assert r[0]["error"].startswith("tab-paused:")
+
+
+def test_the_journal_keeps_no_script_text_or_url_tokens():
+    d = _daemon()
+    _run(d, meta("new_tab"), req("t1", "Page.navigate", url="https://a.example/reset?token=s3cret#x"),
+         req("t1", "Runtime.evaluate", expression="document.querySelector('#pw').value = 'hunter2'"))
+    text = json.dumps(_run(d, meta("journal", tab="t1"))[0])
+    assert "s3cret" not in text and "hunter2" not in text and "https://a.example/reset" in text

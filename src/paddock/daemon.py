@@ -148,6 +148,96 @@ TRANSIENT_ERRORS = ("Execution context was destroyed", "Cannot find context with
                     "No node with given id found", "Inspected target navigated or closed", "Cannot find default execution context")
 TRANSIENT_RETRIES = 3
 BROWSER_DOMAINS = ("Browser.", "SystemInfo.")  # browser-wide CDP domains: sent without a tab session
+JOURNAL_BUF = 200  # actions remembered per tab for `paddock log` and `paddock watch`
+JOURNAL_DAYS = float(os.environ.get("PD_JOURNAL_DAYS", 7))  # days of journal files kept on disk
+# Requests that only read harness state: not actions, so not journaled.
+QUIET = {"ping", "drain_events", "pending_dialog", "network", "session", "current_tab", "journal", "thumb", "tabs",
+         "ask_status", "frames", "responses", "contexts", "connection_status", "iframe_target"}
+# PD_READONLY=1: agents may look but not act. js() is trusted code and still runs.
+READONLY_METHODS = {"Page.handleJavaScriptDialog", "DOM.setFileInputFiles", "DOM.setAttributeValue", "DOM.setAttributesAsText", "DOM.setNodeValue",
+                    "DOM.setOuterHTML", "DOM.removeNode", "Page.setDownloadBehavior", "Browser.setDownloadBehavior"}
+
+
+def _hosts(name):
+    return [h.strip().lower() for h in os.environ.get(name, "").split(",") if h.strip()]
+
+
+def _host_matches(host, pattern):
+    """`bank.com` matches bank.com and its subdomains; globs (`*.bank.*`) match as fnmatch."""
+    import fnmatch
+    if any(c in pattern for c in "*?["):
+        return fnmatch.fnmatch(host, pattern)
+    return host == pattern or host.endswith("." + pattern)
+
+
+def policy_error(url):
+    """Why PD_ALLOW / PD_DENY refuse `url`, or None. Only http(s) pages are judged."""
+    try:
+        u = urlparse(url)
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return None
+    host = u.hostname.lower()
+    if any(_host_matches(host, p) for p in _hosts("PD_DENY")):
+        return f"blocked-domain: {host} is in PD_DENY. Nothing was sent. Ask the person before working on that site."
+    allow = _hosts("PD_ALLOW")
+    if allow and not any(_host_matches(host, p) for p in allow):
+        return f"blocked-domain: {host} is not in PD_ALLOW ({', '.join(allow)}). Nothing was sent. Ask the person to allow it."
+    return None
+
+
+def _bare_url(url):
+    """A URL without query or fragment: those can carry reset, login or magic-link tokens."""
+    return url.split("#", 1)[0].split("?", 1)[0][:300]
+
+
+def _clip(text, n=120):
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def _summary(req, resp):
+    """One line describing an action for the journal. Never typed text: it may be a password."""
+    m, p = req.get("method"), req.get("params") or {}
+    if m == "Page.navigate":
+        return _bare_url(p.get("url", ""))
+    if m == "Input.insertText":
+        return f"{len(p.get('text', ''))} chars"
+    if m == "Input.dispatchMouseEvent":
+        return f"{p.get('type', '')} {p.get('x', 0):.0f},{p.get('y', 0):.0f}"
+    if m == "Input.dispatchKeyEvent":
+        key = p.get("key", "")
+        return f"{p.get('type', '')} {'(char)' if len(key) == 1 else key}"
+    if m == "Runtime.evaluate":
+        expr = p.get("expression", "")
+        if expr.startswith("((limit, diff"):
+            return "snapshot"
+        if expr.startswith("((ref, action, text)"):
+            hit = re.search(r'\)\((\"[^"]*\"), (\"\w+\")', expr)
+            return f"ref {json.loads(hit.group(1))} {json.loads(hit.group(2))}" if hit else "ref"
+        return f"script ({len(expr)} chars)"  # never its text: it can carry values the agent typed
+    if m:
+        return _clip(json.dumps(p)[:200], 80)
+    meta = req.get("meta")
+    keys = {"new_tab": ("context", "task"), "use_tab": ("use",), "release_tabs": ("tabs", "task"), "mark_tab": ("mark",),
+            "close_tab": ("target",), "ask": ("kind", "message"), "answer": ("answer",), "name_session": ("name",)}
+    return _clip(" ".join(f"{k}={req[k]}" for k in keys.get(meta, ()) if req.get(k)))
+
+
+def _notify(message):
+    """A desktop notification, for ask_human() and approvals. Local only; PD_NOTIFY=0 turns it off."""
+    if os.environ.get("PD_NOTIFY") == "0":
+        return
+    import shutil, subprocess
+    try:
+        if platform.system() == "Darwin":
+            subprocess.Popen(["osascript", "-e", f"display notification {json.dumps(message)} with title \"Paddock\""],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif shutil.which("notify-send"):
+            subprocess.Popen(["notify-send", "Paddock", message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
 
 
 REQUEST_HOLD = 120.0  # > the longest client wait (60 s screenshot)
@@ -422,6 +512,18 @@ class Tab:
     world: int | None = None  # executionContextId of the harness's isolated world in the current document
     world_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one world per document, even under concurrent js()
     doc: int = 0  # bumped on every main-frame navigation: a world created for an older document is not cached
+    task: str | None = None  # PD_TASK / new_tab(task=): `paddock release --task` acts on it
+    owner: str | None = None  # host session that opened it (CLAUDE_CODE_SESSION_ID): released when that session ends
+    context: str | None = None  # "fresh" or a name: a browser context apart from the person's own profile
+    context_id: str | None = None
+    paused: bool = False  # the person took over in `paddock watch`: agent commands get tab-paused
+    ask: dict | None = None  # ask_human() or an approval waiting for the person: {id, kind, message, answer, note}
+    blocked: str | None = None  # a navigation PD_ALLOW / PD_DENY refused: reported once on the next command
+    journal: deque = field(default_factory=lambda: deque(maxlen=JOURNAL_BUF))
+    responses: deque = field(default_factory=lambda: deque(maxlen=200))  # recent fetch/XHR/document responses
+    frames: dict = field(default_factory=dict)  # child session of a cross-site iframe -> {"frame": "f1", "target": id}
+    next_frame: int = 1
+    child_worlds: dict = field(default_factory=dict)  # child session -> its isolated world
 
     def watched(self):
         now = time.time()
@@ -451,6 +553,8 @@ class Daemon:
         self.idle_exit = False
         self.own_targets = set()  # every targetId this daemon attached (Target.getTargets shows them attached)
         self.browser_sessions = set()  # sessions from Target.attachToBrowserTarget: browser-wide, like no session
+        self.contexts = {}  # context name -> browserContextId (new_tab(context="work"))
+        self.journal_dir = None  # set by start(): where the daily journal files go
 
     # --- tab registry ---
 
@@ -470,8 +574,10 @@ class Daemon:
             self._save()
         return t
 
-    def _resolve(self, req, hold=True):
-        """The tab a request drives: its `tab`, else an explicit PD_OWNER's current tab."""
+    def _resolve(self, req, hold=True, gate=True, touch=True):
+        """The tab a request drives: its `tab`, else an explicit PD_OWNER's current tab.
+        gate: refuse a tab the person paused, and report a refused navigation once.
+        touch: count as use (the dashboard's polling does not)."""
         h = req.get("tab") or (self.owner_tab.get(req.get("owner")) if req.get("owner_explicit") else None)
         if not h:
             raise RuntimeError("no-tab: this script has no tab. Start it with new_tab(url), or use_tab('t3') / "
@@ -481,6 +587,15 @@ class Daemon:
             raise RuntimeError(f"tab-unknown: there is no tab {h!r}. Nothing was sent. list_tabs() shows the open tabs.")
         if t.gone:
             raise RuntimeError(t.gone)
+        if gate and not req.get("person"):
+            if t.paused:
+                raise RuntimeError(f"tab-paused: the person took over tab {t.handle} (paddock watch). Nothing was sent. "
+                                   "wait(10) and retry, or ask_human('...') if you need them.")
+            if t.blocked:
+                msg, t.blocked = t.blocked, None
+                raise RuntimeError(msg)
+        if not touch:
+            return t
         t.seen = time.time()
         if hold and not t.held:
             t.held = True
@@ -491,15 +606,24 @@ class Daemon:
         url = self.info.get(t.target, {}).get("url", "")
         t.gone = f"tab-{why}: tab {t.handle}{' ' + url if url else ''} {why}. Nothing was sent. Open another with new_tab(url)."
         self.by_session = {s: h for s, h in self.by_session.items() if h != t.handle}
-        t.session, t.dialog, t.world = None, None, None
+        t.session, t.dialog, t.world, t.ask = None, None, None, None
+        t.frames.clear(); t.child_worlds.clear()
         for o, h in list(self.owner_tab.items()):
             if h == t.handle:
                 del self.owner_tab[o]
+        if t.context == "fresh" and t.context_id and not any(
+                o.context_id == t.context_id and not o.gone for o in self.tabs.values()):
+            try:  # a fresh context lives as long as its last tab
+                asyncio.get_running_loop().create_task(_silent(self.cdp.send_raw(
+                    "Target.disposeBrowserContext", {"browserContextId": t.context_id})))
+            except RuntimeError:
+                pass
         self._save()
 
     def _save(self):
-        state = {"next": self.next_handle, "owners": self.owner_tab,
-                 "tabs": {h: {"target": t.target, "held": t.held, "created": t.created, "mark": t.mark, "label": t.label}
+        keep = ("held", "created", "mark", "label", "task", "owner", "context", "context_id")
+        state = {"next": self.next_handle, "owners": self.owner_tab, "contexts": self.contexts,
+                 "tabs": {h: {"target": t.target, **{k: getattr(t, k) for k in keep}}
                           for h, t in self.tabs.items() if not t.gone and (t.held or t.mark)}}
         try:  # best effort: a full disk must not take the daemon down
             tmp = STATE.with_name(f"{STATE.name}.tmp")
@@ -516,9 +640,12 @@ class Daemon:
             for h, saved in (state.get("tabs") or {}).items():
                 if saved.get("target") in pages and re.fullmatch(r"t\d+", h):
                     self.tabs[h] = Tab(h, saved["target"], held=bool(saved.get("held")), created=bool(saved.get("created")),
-                                       mark=saved.get("mark") if saved.get("mark") in MARKS else None, label=saved.get("label"))
+                                       mark=saved.get("mark") if saved.get("mark") in MARKS else None, label=saved.get("label"),
+                                       task=saved.get("task"), owner=saved.get("owner"), context=saved.get("context"),
+                                       context_id=saved.get("context_id"))
                     self.by_target[saved["target"]] = h
             self.owner_tab = {o: h for o, h in (state.get("owners") or {}).items() if h in self.tabs}
+            self.contexts = {str(k): str(v) for k, v in (state.get("contexts") or {}).items()}
         except FileNotFoundError:
             pass
         except Exception as e:  # a damaged file must never keep the daemon from starting
@@ -537,6 +664,7 @@ class Daemon:
                 else:
                     # Page.enable on the new session re-reports a dialog that is still open
                     t.session, t.world, t.dialog = sid, None, None
+                    t.frames.clear(); t.child_worlds.clear()
                     self.by_session[sid] = t.handle
                     self.own_targets.add(t.target)
                     await self._enable_default_domains(sid)
@@ -548,6 +676,7 @@ class Daemon:
         async with t.lock:
             if t.session:
                 sid, t.session, t.dialog, t.world = t.session, None, None, None
+                t.frames.clear(); t.child_worlds.clear()
                 self.by_session = {s: h for s, h in self.by_session.items() if h != t.handle}
                 await _silent(self.cdp.send_raw("Target.detachFromTarget", {"sessionId": sid}))
 
@@ -624,7 +753,12 @@ class Daemon:
                 await asyncio.wait_for(self.cdp.send_raw(method, params, session_id=session_id), timeout=4)
             except Exception as e:
                 log(f"{method} on {session_id}: {e}")
+        extra = []
+        if os.environ.get("PD_KEEP_ACTIVE") == "1":  # see `paddock check-throttle`: background tabs at full speed
+            extra = [send("Emulation.setFocusEmulationEnabled", {"enabled": True}),
+                     send("Page.setWebLifecycleState", {"state": "active"})]
         await asyncio.gather(
+            *extra,
             send("Page.enable"),
             send("Network.enable"),
             send("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}),
@@ -642,8 +776,15 @@ class Daemon:
         h = self.by_session.get(session_id)
         if method == "Target.attachedToTarget" and h:
             self.by_session[params["sessionId"]] = h  # auto-attached iframes and workers belong to their tab
+            info = params.get("targetInfo") or {}
+            if info.get("type") == "iframe" and (t := self.tabs.get(h)):
+                t.frames[params["sessionId"]] = {"frame": f"f{t.next_frame}", "target": info.get("targetId")}
+                t.next_frame += 1
         elif method == "Target.detachedFromTarget" and session_id and params.get("sessionId") != session_id:
             self.by_session.pop(params.get("sessionId"), None)
+            if t := self.tabs.get(h):
+                t.frames.pop(params.get("sessionId"), None)
+                t.child_worlds.pop(params.get("sessionId"), None)
         if method.startswith("Target.") and not session_id:
             return self._target_event(method, params)
         if not session_id or session_id in self.browser_sessions:
@@ -664,6 +805,16 @@ class Daemon:
             t.dialog = None
         elif method == "Page.frameNavigated" and session_id == t.session and not (params.get("frame") or {}).get("parentId"):
             t.world, t.doc = None, t.doc + 1  # a new document: its isolated world is created on the next js()
+            person_here = t.paused or (t.ask and t.ask.get("answer") is None)  # they may be logging in through SSO
+            if t.held and not person_here and (why := policy_error((params.get("frame") or {}).get("url", ""))):
+                t.blocked = why.replace("Nothing was sent.", "The page was left.")  # a link led there: go back to blank
+                asyncio.get_running_loop().create_task(_silent(self.cdp.send_raw(
+                    "Page.navigate", {"url": "about:blank"}, session_id=session_id)))
+        elif method == "Network.responseReceived" and session_id == t.session \
+                and params.get("type") in ("XHR", "Fetch", "Document"):
+            r = params.get("response") or {}
+            t.responses.append({"id": params.get("requestId"), "url": r.get("url", ""), "status": r.get("status"),
+                                "type": params.get("type"), "mime": r.get("mimeType", ""), "at": time.time()})
 
     def _target_event(self, method, p):
         info = p.get("targetInfo") or {}
@@ -746,7 +897,47 @@ class Daemon:
             await self._close_inspect_tabs(targets)
         await self.cdp.send_raw("Target.setDiscoverTargets", {"discover": True})
         self._load({t["targetId"] for t in targets if t["type"] == "page"})
+        self._open_journal()
         log("connected")
+
+    def _open_journal(self):
+        """Daily JSONL files of every agent action, kept PD_JOURNAL_DAYS days. PD_JOURNAL=0: memory only."""
+        if os.environ.get("PD_JOURNAL") == "0":
+            return
+        try:
+            d = paths.ensure_private_dir(paths.tmp_dir() / "journal")
+            cutoff = time.time() - JOURNAL_DAYS * 86400
+            for f in d.glob("*.jsonl"):
+                if f.stat().st_mtime < cutoff:
+                    f.unlink()
+            self.journal_dir = d
+        except OSError as e:
+            log(f"journal: {e}")
+
+    def _journal(self, req, resp, ms):
+        kind = req.get("method") or req.get("meta")
+        if not kind or kind in QUIET or req.get("person") or kind in ("Input.dispatchMouseEvent",) and \
+                (req.get("params") or {}).get("type") in ("mouseReleased", "mouseMoved"):
+            return
+        if kind == "Input.dispatchKeyEvent" and (req.get("params") or {}).get("type") == "keyUp":
+            return
+        h = (resp.get("tab") if isinstance(resp, dict) else None) or req.get("tab") or (
+            self.owner_tab.get(req.get("owner")) if req.get("owner_explicit") else None)
+        t = self.tabs.get(h) or self.tabs.get(self.by_target.get(h or ""))
+        if t is None:
+            return
+        err = resp.get("error") if isinstance(resp, dict) else None
+        entry = {"at": round(time.time(), 3), "tab": t.handle, "do": kind, "what": _summary(req, resp), "ms": round(ms)}
+        if err:
+            entry["error"] = _clip(err, 200)
+        t.journal.append(entry)
+        if self.journal_dir:
+            try:
+                line = {**entry, "label": t.label, "task": t.task, "url": _bare_url(self.info.get(t.target, {}).get("url", ""))}
+                with open(self.journal_dir / f"{time.strftime('%Y-%m-%d')}.jsonl", "a", encoding="utf-8") as f:
+                    f.write(json.dumps(line) + "\n")
+            except OSError:
+                pass
 
     # --- requests ---
 
@@ -818,10 +1009,16 @@ class Daemon:
             ipc.clear_remote_marker(NAME)  # explicit stop: the name is free again
             self.stop.set()
             return {"ok": True}
+        started = time.monotonic()
         try:
-            return await (self._meta(meta, req) if meta else self._send(req))
+            resp = await (self._meta(meta, req) if meta else self._send(req))
         except Exception as e:
-            return {"error": str(e)}
+            resp = {"error": str(e)}
+        try:
+            self._journal(req, resp, (time.monotonic() - started) * 1000)
+        except Exception as e:  # the journal must never break a command
+            log(f"journal: {e!r}")
+        return resp
 
     def _tab_view(self, t, req):
         info = self.info.get(t.target, {})
@@ -832,6 +1029,13 @@ class Daemon:
             view["mark"] = t.mark
         if t.label:
             view["label"] = t.label
+        for k in ("task", "context"):
+            if getattr(t, k):
+                view[k] = getattr(t, k)
+        if t.paused:
+            view["paused"] = True
+        if t.ask and t.ask.get("answer") is None:
+            view["ask"] = {k: t.ask[k] for k in ("id", "kind", "message")}
         if req.get("tab") == t.handle:
             view["current"] = True
         return view
@@ -842,9 +1046,17 @@ class Daemon:
             if req.get("reuse") and cur and not cur.gone and cur.created and is_blank(self.info.get(cur.target, {}).get("url", "-")):
                 t = cur
             else:
-                tid = (await self.cdp.send_raw("Target.createTarget", {"url": "about:blank", "background": True}))["targetId"]
+                ctx, ctx_id = req.get("context"), None
+                create = {"url": "about:blank", "background": True}
+                if os.environ.get("PD_TAB_WINDOW") == "1":  # its own window: the active tab there, so not hidden by a tab switch
+                    create["newWindow"] = True
+                if ctx:
+                    ctx_id = await self._context(str(ctx))
+                    create["browserContextId"] = ctx_id
+                tid = (await self.cdp.send_raw("Target.createTarget", create))["targetId"]
                 self.info.setdefault(tid, {"targetId": tid, "type": "page", "url": "about:blank", "title": ""})
-                t = self._register(tid, held=True, created=True, label=req.get("label"))
+                t = self._register(tid, held=True, created=True, label=req.get("label"), task=req.get("task"),
+                                   owner=req.get("owner"), context=ctx, context_id=ctx_id)
             await self._session(t)
             if req.get("owner_explicit"):
                 self.owner_tab[req.get("owner")] = t.handle
@@ -882,7 +1094,12 @@ class Daemon:
                 self.info[i["targetId"]] = i
             return {"tabs": [self._tab_view(self._register(i["targetId"]), req) for i in pages]}
         if meta == "release_tabs":
-            handles = req.get("tabs") or ([self._resolve(req, hold=False).handle] if req.get("tab") or req.get("owner_explicit") else [])
+            if req.get("task") or req.get("release_owner"):
+                key, val = ("task", req["task"]) if req.get("task") else ("owner", req["release_owner"])
+                handles = [h for h, t in self.tabs.items() if not t.gone and getattr(t, key) == val]
+            else:
+                handles = req.get("tabs") or ([self._resolve(req, hold=False, gate=False).handle]
+                                              if req.get("tab") or req.get("owner_explicit") else [])
             out = {}
             for h in handles:
                 t = self.tabs.get(h) or self.tabs.get(self.by_target.get(h))
@@ -919,14 +1136,74 @@ class Daemon:
                 if is_real_page(info):
                     page = {"targetId": t.target, "title": info.get("title") or "(untitled)", "url": info.get("url") or ""}
             return {"target_id": t and t.target, "session_id": t and t.session, "page": page}
+        if meta == "journal":
+            n = max(1, min(int(req.get("limit") or 30), JOURNAL_BUF))
+            if req.get("tab"):
+                return {"journal": list(self._resolve(req, gate=False, touch=False).journal)[-n:]}
+            entries = sorted((e for t in self.tabs.values() for e in t.journal), key=lambda e: e["at"])
+            return {"journal": entries[-n:]}
+        if meta == "contexts":
+            return {"contexts": sorted(self.contexts)}
+        if meta == "close_context":
+            cid = self.contexts.pop(str(req.get("context")), None)
+            if cid:
+                await _silent(self.cdp.send_raw("Target.disposeBrowserContext", {"browserContextId": cid}))
+                self._save()
+            return {"closed": bool(cid)}
+        if meta in ("pause", "resume", "answer", "thumb", "show"):  # the person, from `paddock watch` or the CLI
+            t = self._resolve({**req, "person": True}, hold=False, touch=False)
+            if meta == "show":
+                await self.cdp.send_raw("Target.activateTarget", {"targetId": t.target})
+                return {"tab": t.handle}
+            if meta == "thumb":
+                if not t.session:
+                    return {"error": "no-session: the tab is not attached"}
+                shot = await self.cdp.send_raw("Page.captureScreenshot", {"format": "jpeg", "quality": 50, "optimizeForSpeed": True},
+                                               session_id=t.session)
+                return {"data": shot.get("data")}
+            if meta in ("pause", "resume"):
+                t.paused = meta == "pause"
+                if t.paused and req.get("activate"):
+                    await self.cdp.send_raw("Target.activateTarget", {"targetId": t.target})
+                return {"tab": t.handle, "paused": t.paused}
+            if not t.ask or t.ask.get("answer") is not None:
+                return {"error": f"no-question: tab {t.handle} is not waiting for the person"}
+            if req.get("ask") and req["ask"] != t.ask["id"]:  # the agent asked something else since the person read it
+                return {"error": f"question-changed: tab {t.handle} now asks: {t.ask['message']}"}
+            answer = str(req.get("answer") or "done")
+            if answer not in ("done", "approve", "deny"):
+                return {"error": "answer must be done, approve or deny"}
+            t.ask.update(answer=answer, note=str(req.get("note") or "")[:500])
+            return {"tab": t.handle, "answer": answer}
         if meta == "iframe_target":
             t = self._resolve(req)
             for tid, info in list(self.info.items()):
                 if info.get("type") == "iframe" and req["url"] in info.get("url", "") and await self._frame_tab(t, tid):
                     return {"target_id": tid}
             return {"target_id": None}
+        if meta == "ask_status":
+            t = self._resolve(req, gate=False, touch=False)
+            return {"ask": t.ask}
+        if meta == "ask":  # works on a paused tab too: asking is how an agent waits for the person
+            t = self._resolve(req, gate=False)
+            kind = "approve" if req.get("kind") == "approve" else "ask"
+            message = _clip(req.get("message") or "", 300)
+            if t.ask and t.ask.get("answer") is None and t.ask["message"] == message and t.ask["kind"] == kind:
+                return {"tab": t.handle, "ask": t.ask["id"]}  # the same question asked again: keep waiting on it
+            t.ask = {"id": os.urandom(4).hex(), "kind": kind, "message": message, "answer": None, "note": "", "at": time.time()}
+            _notify(f"{t.label or 'An agent'} ({t.handle}): {t.ask['message']}")
+            if req.get("activate"):
+                await self.cdp.send_raw("Target.activateTarget", {"targetId": t.target})
+            return {"tab": t.handle, "ask": t.ask["id"]}
         # Everything below acts on the request's tab.
         t = self._resolve(req)
+        if meta == "responses":
+            match = str(req.get("match") or "")
+            hits = [r for r in reversed(t.responses) if match in r["url"]]
+            return {"responses": hits[:max(1, min(int(req.get("limit") or 10), 200))]}
+        if meta == "frames":
+            return {"frames": [{"frame": f["frame"], "session": sid, "target": f["target"],
+                                "url": self.info.get(f["target"], {}).get("url", "")} for sid, f in t.frames.items()]}
         if meta == "drain_events":
             out = list(t.events)
             t.events.clear()
@@ -946,6 +1223,21 @@ class Daemon:
             info = (await self.cdp.send_raw("Target.getTargetInfo", {"targetId": t.target}))["targetInfo"]
             return {"tab": t.handle, "targetId": t.target, "url": info.get("url", ""), "title": info.get("title", "")}
         return {"error": f"unknown request {meta!r}: this daemon speaks protocol {ipc.PROTOCOL}; run paddock --reload"}
+
+    async def _context(self, name):
+        """browserContextId for new_tab(context=...): "fresh" is new every time (gone with its last tab);
+        a name is created once and reused until close_context(name) or the browser restarts."""
+        if name == "fresh":
+            return (await self.cdp.send_raw("Target.createBrowserContext", {"disposeOnDetach": False}))["browserContextId"]
+        cid = self.contexts.get(name)
+        if cid:
+            live = (await self.cdp.send_raw("Target.getBrowserContexts")).get("browserContextIds", [])
+            if cid in live:
+                return cid
+        cid = (await self.cdp.send_raw("Target.createBrowserContext", {"disposeOnDetach": False}))["browserContextId"]
+        self.contexts[name] = cid
+        self._save()
+        return cid
 
     async def _world(self, t, sid):
         """The tab's isolated world: the page's DOM without its JS globals, invisible to page scripts."""
@@ -977,6 +1269,13 @@ class Daemon:
 
     async def _send(self, req):
         method, params, sid = req["method"], req.get("params") or {}, req.get("session_id")
+        if os.environ.get("PD_READONLY") == "1" and not req.get("person") and (
+                method.startswith("Input.") or method in READONLY_METHODS or (
+                method == "Runtime.evaluate" and re.match(r'\(\(ref, action, text\)[\s\S]*\)\("[^"]*", "(select|focus)"',
+                                                          params.get("expression", "")))):
+            return {"error": f"read-only: PD_READONLY=1 lets agents look but not act; {method} was not sent."}
+        if method in ("Page.navigate", "Target.createTarget") and (why := policy_error(params.get("url", ""))):
+            return {"error": why}
         if method.startswith("Target."):  # browser-level; never routed through a tab session
             if method == "Target.attachToTarget" and self.info.get(params.get("targetId"), {}).get("type") == "iframe":
                 t = self._resolve(req)
@@ -995,11 +1294,28 @@ class Daemon:
                     self.by_session[result["sessionId"]] = self._register(params["targetId"], held=True).handle
             return {"result": result}
         if sid:  # an explicit session gets exactly that session, never a redirect
-            if req.get("world") == "isolated" and method == "Runtime.evaluate" and req.get("frame"):
-                # js(target_id=...) attaches for one call: a fresh world on that session, freed with it
-                ctx = await self.cdp.send_raw("Page.createIsolatedWorld", {"frameId": req["frame"], "worldName": "pd"}, session_id=sid)
-                params = {**params, "contextId": ctx["executionContextId"]}
-            return {"result": await self.cdp.send_raw(method, params, session_id=sid)}
+            owner_tab = self.tabs.get(self.by_session.get(sid))
+            if owner_tab is not None and owner_tab.paused and not req.get("person"):
+                return {"error": f"tab-paused: the person took over tab {owner_tab.handle}. Nothing was sent. wait(10) and retry."}
+            if not (req.get("world") == "isolated" and method == "Runtime.evaluate" and req.get("frame")):
+                return {"result": await self.cdp.send_raw(method, params, session_id=sid)}
+            # A cross-site iframe the tab auto-attached keeps one world (snapshot refs live there);
+            # a session js(target_id=...) attached for one call gets a fresh one, freed with it.
+            owner = self.tabs.get(self.by_session.get(sid))
+            cached = owner is not None and sid in owner.frames
+            for attempt in (0, 1):
+                ctx = owner.child_worlds.get(sid) if cached else None
+                if ctx is None:
+                    ctx = (await self.cdp.send_raw("Page.createIsolatedWorld", {"frameId": req["frame"], "worldName": "pd"},
+                                                   session_id=sid))["executionContextId"]
+                    if cached:
+                        owner.child_worlds[sid] = ctx
+                try:
+                    return {"result": await self.cdp.send_raw(method, {**params, "contextId": ctx}, session_id=sid)}
+                except Exception as e:
+                    if attempt or not cached or "Cannot find context" not in str(e):
+                        raise
+                    owner.child_worlds.pop(sid, None)  # the iframe navigated: a new world, its refs are gone
         if method.startswith(BROWSER_DOMAINS):  # about the browser, not a page: needs no tab
             return {"result": await self.cdp.send_raw(method, params)}
         t = self._resolve(req)
