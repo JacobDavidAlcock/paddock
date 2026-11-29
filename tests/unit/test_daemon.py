@@ -598,8 +598,27 @@ def test_events_dialogs_and_child_sessions_belong_to_their_tab():
     [e1, e2] = _run(d, meta("drain_events", tab="t1"), meta("drain_events", tab="t2"))
     assert [e["method"] for e in e1["events"]] == ["Target.attachedToTarget", "Network.requestWillBeSent"]
     assert [e["method"] for e in e2["events"]] == ["Page.javascriptDialogOpening"]
-    assert _run(d, meta("pending_dialog", tab="t2"))[0] == {"dialog": {"type": "alert", "message": "hi"}}
-    assert _run(d, meta("pending_dialog", tab="t1"))[0] == {"dialog": None}
+    assert _run(d, meta("pending_dialog", tab="t2"))[0]["dialog"] == {"type": "alert", "message": "hi"}
+    assert _run(d, meta("pending_dialog", tab="t1"))[0]["dialog"] is None
+
+
+def test_a_navigation_is_in_flight_from_its_document_request_until_it_commits_or_fails():
+    """A form post leaves the old page quiet while the next one is on its way: observe() waits on this."""
+    d = _daemon()
+    _run(d, meta("new_tab"))
+    t = d.tabs["t1"]
+    navigating = lambda: _run(d, meta("pending_dialog", tab="t1"))[0]["navigating"]
+    d._record_event("Network.requestWillBeSent", {"requestId": "img", "type": "Image", "frameId": t.target}, t.session)
+    d._record_event("Network.requestWillBeSent", {"requestId": "sub", "type": "Document", "frameId": "iframe"}, t.session)
+    assert not navigating()  # a subresource or an iframe's document is not the tab navigating
+    d._record_event("Network.requestWillBeSent", {"requestId": "doc", "type": "Document", "frameId": t.target}, t.session)
+    d._record_event("Network.responseReceived", {"requestId": "doc", "response": {}}, t.session)
+    assert navigating()
+    d._record_event("Page.frameNavigated", {"frame": {"id": t.target, "url": "https://example.com/"}}, t.session)
+    assert not navigating()
+    d._record_event("Network.requestWillBeSent", {"requestId": "204", "type": "Document", "frameId": t.target}, t.session)
+    d._record_event("Network.loadingFinished", {"requestId": "204"}, t.session)
+    assert not navigating()  # a 204 or a download never commits a new document
 
 
 def test_downloads_reach_the_tab_they_came_from():
@@ -820,7 +839,7 @@ def test_a_dialog_is_forgotten_with_its_session():
     t = d.tabs["t1"]
     d._record_event("Page.javascriptDialogOpening", {"type": "alert"}, t.session)
     asyncio.run(d._detach(t))
-    assert _run(d, meta("pending_dialog", tab="t1"))[0] == {"dialog": None}
+    assert _run(d, meta("pending_dialog", tab="t1"))[0]["dialog"] is None
 
 
 def test_a_killed_watchers_lease_runs_out():

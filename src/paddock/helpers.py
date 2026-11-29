@@ -190,10 +190,28 @@ def _is_illegal_return_error(exc):
 # --- navigation / page ---
 def goto_url(url):
     with _Step() as top:
+        before = _send({"meta": "pending_dialog"}).get("doc")
         r = cdp("Page.navigate", url=url)
         if top:
             _record({"do": "goto", "url": url})
+    if r.get("loaderId") and not r.get("errorText"):  # none: a same-document (#anchor) or failed navigation
+        _wait_parsed(before)
     return _goto_skills(url, r)
+
+
+def _wait_parsed(before, timeout=10.0):
+    """Wait until the new document has replaced the old one (the tab's document count passed `before`) and is
+    parsed (DOMContentLoaded), so the next snapshot()/read() sees the page: not the old one, not an empty one.
+    Returns early on a dialog: page_info() reports it."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        st = _send({"meta": "pending_dialog"})
+        if st.get("dialog"):
+            return
+        replaced = before is None or st.get("doc") != before  # None: a daemon too old to count documents
+        if replaced and _runtime_evaluate("document.readyState", retry=True) not in (None, "loading"):
+            return
+        time.sleep(0.05)
 
 
 def _goto_skills(url, r):
@@ -723,6 +741,9 @@ def observe(timeout=2.5):
         _runtime_evaluate(_SETTLE_JS.replace("2500", str(int(timeout * 1000))), await_promise=True)
     except RuntimeError:
         pass  # the document went away: a navigation started
+    deadline = time.monotonic() + 15
+    while _send({"meta": "pending_dialog"}).get("navigating") and time.monotonic() < deadline:
+        time.sleep(0.05)  # a form post or slow link: the old page stays quiet while the next one is on its way
     wait_for_load(timeout=15)
     return snapshot(diff=True)
 

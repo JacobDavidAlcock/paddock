@@ -533,6 +533,7 @@ class Tab:
     console: bool = False  # console_log(): Runtime is enabled on this tab only while an agent captures it
     console_msgs: deque = field(default_factory=lambda: deque(maxlen=500))
     replay_doc: int = -1  # the document (doc) the replay recorder runs in; another one means install it again
+    loading: str | None = None  # requestId of a main-frame document request still on its way: a navigation in flight
 
     def watched(self):
         now = time.time()
@@ -818,7 +819,7 @@ class Daemon:
         elif method == "Page.javascriptDialogClosed" and session_id == t.session:
             t.dialog = None
         elif method == "Page.frameNavigated" and session_id == t.session and not (params.get("frame") or {}).get("parentId"):
-            t.world, t.doc = None, t.doc + 1  # a new document: its isolated world is created on the next js()
+            t.world, t.doc, t.loading = None, t.doc + 1, None  # a new document: its world is created on the next js()
             person_here = t.paused or (t.ask and t.ask.get("answer") is None)  # they may be logging in through SSO
             if t.held and not person_here and (why := policy_error((params.get("frame") or {}).get("url", ""))):
                 t.blocked = why.replace("Nothing was sent.", "The page was left.")  # a link led there: go back to blank
@@ -844,6 +845,10 @@ class Daemon:
     def _note_request(self, t, method, p):
         """The tab's recent requests (network_log()): url, method, type, status, size, time, failure."""
         rid = p.get("requestId")
+        if method == "Network.requestWillBeSent" and p.get("type") == "Document" and p.get("frameId") == t.target:
+            t.loading = rid
+        elif rid == t.loading and method != "Network.responseReceived":
+            t.loading = None  # finished or failed (a 204 or a download never commits a new document)
         if method == "Network.requestWillBeSent":
             req = p.get("request") or {}
             t.requests[rid] = {"url": req.get("url", ""), "method": req.get("method"), "type": p.get("type"),
@@ -1340,7 +1345,7 @@ class Daemon:
             t.events.clear()
             return {"events": out}
         if meta == "pending_dialog":
-            return {"dialog": t.dialog}
+            return {"dialog": t.dialog, "navigating": t.loading is not None, "doc": t.doc}
         if meta == "network":  # wait_for_network_idle() starting (on) or done: its tab stays attached meanwhile
             watch = str(req.get("watch") or "")
             if req.get("on"):

@@ -100,7 +100,7 @@ def test_goto_url_omits_domain_skills_by_default(tmp_path, monkeypatch):
     monkeypatch.delenv("PD_DOMAIN_SKILLS", raising=False)
     monkeypatch.setattr(helpers, "AGENT_WORKSPACE", tmp_path)
     _seed_skill(tmp_path)
-    with patch("paddock.helpers.cdp", return_value={"frameId": "f"}):
+    with patch("paddock.helpers.cdp", return_value={"frameId": "f"}), patch("paddock.helpers._send", return_value={}):
         result = helpers.goto_url("https://www.example.com/")
     assert result == {"frameId": "f"}
 
@@ -109,9 +109,25 @@ def test_goto_url_includes_domain_skills_when_enabled(tmp_path, monkeypatch):
     monkeypatch.setenv("PD_DOMAIN_SKILLS", "1")
     monkeypatch.setattr(helpers, "AGENT_WORKSPACE", tmp_path)
     _seed_skill(tmp_path)
-    with patch("paddock.helpers.cdp", return_value={"frameId": "f"}):
+    with patch("paddock.helpers.cdp", return_value={"frameId": "f"}), patch("paddock.helpers._send", return_value={}):
         result = helpers.goto_url("https://www.example.com/")
     assert result == {"frameId": "f", "domain_skills": ["scraping.md"]}
+
+
+def test_goto_url_returns_once_the_new_page_is_parsed():
+    """Page.navigate can return before the new document replaces the old one, and before any HTML: a snapshot()
+    then saw the old page or an empty one."""
+    docs = iter([{"doc": 4}, {"doc": 4}, {"doc": 5}, {"doc": 5}, {"doc": 5}])  # before, then: old page, then the new one
+    states = iter(["loading", "interactive"])
+    with patch("paddock.helpers.cdp", return_value={"frameId": "f", "loaderId": "L"}),             patch("paddock.helpers._send", side_effect=lambda req: next(docs)),             patch("paddock.helpers._runtime_evaluate", side_effect=lambda *a, **k: next(states)) as evaluate:
+        helpers.goto_url("https://www.example.com/")
+    assert evaluate.call_count == 2  # never asked the old page: it is "complete" and would have ended the wait
+
+
+def test_goto_url_does_not_wait_for_an_anchor_on_the_same_page():
+    with patch("paddock.helpers.cdp", return_value={"frameId": "f"}),             patch("paddock.helpers._send", return_value={"doc": 4}),             patch("paddock.helpers._runtime_evaluate") as evaluate:
+        helpers.goto_url("https://www.example.com/#section")
+    assert evaluate.call_count == 0
 
 
 def test_page_info_raises_clear_error_on_js_exception():
