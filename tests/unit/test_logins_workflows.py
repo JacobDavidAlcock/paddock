@@ -202,10 +202,13 @@ def test_setup_extension_installs_a_host_that_ignores_chromes_environment(tmp_pa
     monkeypatch.delenv("PD_RUNTIME_DIR", raising=False)
     opts = SimpleNamespace(dry_run=False, browser_dir=str(tmp_path / "profile"))
     lines = setup.extension(opts)
-    launcher = (tmp_path / "home" / "native-host").read_text()
-    assert "export PD_NAME=work" in launcher and "unset " in launcher and "PD_RUNTIME_DIR" in launcher.split("\n")[1]
     manifest = json.loads((tmp_path / "profile" / "NativeMessagingHosts" / "com.paddock.host.json").read_text())
     assert manifest["allowed_origins"] == [f"chrome-extension://{setup.EXTENSION_ID}/"]
+    launcher = Path(manifest["path"]).read_text()
+    if sys.platform == "win32":  # a .bat: Chrome runs it through cmd
+        assert manifest["path"].endswith(".bat") and 'set "PD_NAME=work"' in launcher and 'set "PD_RUNTIME_DIR="' in launcher
+    else:
+        assert "export PD_NAME=work" in launcher and "unset " in launcher and "PD_RUNTIME_DIR" in launcher.split("\n")[1]
     assert (tmp_path / "home" / "extension" / "manifest.json").exists() and any("Load unpacked" in l for l in lines)
 
 

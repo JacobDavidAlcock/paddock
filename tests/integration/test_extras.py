@@ -62,6 +62,8 @@ def test_developer_tools(browser, tmp_path):
 @pytest.fixture
 def chrome_with_extension(tmp_path):
     """A Chrome with the Paddock extension loaded and its native host installed by `paddock setup extension`."""
+    if sys.platform == "win32":
+        pytest.skip("Windows finds native hosts in the registry, not the profile: this would write the real HKCU")
     home = tmp_path / "home"
     profile = tmp_path / "profile"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PD_", "CLAUDE_CODE"))}

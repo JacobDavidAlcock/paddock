@@ -75,9 +75,13 @@ def _alias(dry):
     target = shutil.which("paddock")
     if not target:
         return "skipped: paddock is not on PATH"
-    link = Path(target).with_name("browser-harness")
-    if not dry:
-        link.symlink_to(target)
+    if sys.platform == "win32":  # a symlink needs admin there, and only .exe/.cmd names run
+        link = Path(target).with_name("browser-harness.cmd")
+        _write(link, f'@"{target}" %*\n', dry)
+    else:
+        link = Path(target).with_name("browser-harness")
+        if not dry:
+            link.symlink_to(target)
     return f"{link} -> {target}"
 
 
@@ -134,6 +138,26 @@ HOST_NAME = "com.paddock.host"
 _MAC_BROWSERS = ("Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium", "BraveSoftware/Brave-Browser",
                  "Microsoft Edge", "Arc/User Data", "Vivaldi")
 _LINUX_BROWSERS = ("google-chrome", "google-chrome-beta", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge", "vivaldi")
+# Windows finds native hosts through HKCU\Software\<browser>\NativeMessagingHosts\<name>, not a folder
+_WINDOWS_BROWSERS = ("Google\\Chrome", "Google\\Chrome Beta", "Google\\Chrome SxS", "Chromium", "BraveSoftware\\Brave-Browser",
+                     "Microsoft\\Edge", "Vivaldi")
+
+
+def _register_windows(manifest_path, dry):
+    """Point each installed browser's registry key at the manifest. Returns the keys."""
+    import winreg
+    keys = []
+    for browser in _WINDOWS_BROWSERS:
+        try:
+            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"Software\\{browser}"))
+        except OSError:
+            continue  # not installed for this user
+        key = f"Software\\{browser}\\NativeMessagingHosts\\{HOST_NAME}"
+        if not dry:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, str(manifest_path))
+        keys.append(f"HKCU\\{key}")
+    return keys
 
 
 def _host_dirs(extra=None):
@@ -150,8 +174,7 @@ def _host_dirs(extra=None):
 def extension(opts):
     """Copy the extension to a stable folder and register its native host with each browser found."""
     from . import paths
-    if sys.platform == "win32":
-        return ["skipped: the extension's native host is not supported on Windows yet"]
+    windows = sys.platform == "win32"
     home = paths.home_dir()
     target = home / "extension"
     done = []
@@ -160,7 +183,7 @@ def extension(opts):
             shutil.rmtree(target)
         shutil.copytree(resources.files("paddock").joinpath("extension"), target)
     done.append(f"extension    {target}")
-    launcher = home / "native-host"
+    launcher = home / ("native-host.bat" if windows else "native-host")
     env = {k: os.environ[k] for k in ("PD_HOME", "PD_RUNTIME_DIR") if os.environ.get(k)}
     # A PD_NAME with no daemon yet became an owner alias at start-up (run.py): keep the name the caller gave.
     name = os.environ.get("PD_NAME_GIVEN") or os.environ.get("PD_NAME")
@@ -169,20 +192,30 @@ def extension(opts):
     # Chrome starts the host with its own environment: settings not given at setup must not leak in from it.
     stray = [k for k in ("PD_HOME", "PD_NAME", "PD_RUNTIME_DIR", "PD_TMP_DIR", "BH_HOME", "BU_NAME", "BH_RUNTIME_DIR",
                          "BH_TMP_DIR", "PADDOCK_HOME") if k not in env]
-    import shlex
-    keep = f"unset {' '.join(stray)}\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
-    _write(launcher, f"#!/bin/sh\n{keep}exec {shlex.quote(sys.executable)} -m paddock.native_host\n", opts.dry_run)
-    if not opts.dry_run:
-        os.chmod(launcher, 0o755)
+    if windows:  # Chrome runs a .bat through cmd; `set "K="` unsets
+        keep = "".join(f'set "{k}="\n' for k in stray) + "".join(f'set "{k}={v}"\n' for k, v in env.items())
+        _write(launcher, f'@echo off\n{keep}"{sys.executable}" -m paddock.native_host\n', opts.dry_run)
+    else:
+        import shlex
+        keep = f"unset {' '.join(stray)}\n" + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
+        _write(launcher, f"#!/bin/sh\n{keep}exec {shlex.quote(sys.executable)} -m paddock.native_host\n", opts.dry_run)
+        if not opts.dry_run:
+            os.chmod(launcher, 0o755)
     manifest = json.dumps({"name": HOST_NAME, "description": "Paddock: agent tabs and questions for the extension",
                            "path": str(launcher), "type": "stdio",
                            "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"]}, indent=2) + "\n"
-    dirs = _host_dirs(opts.browser_dir)
-    for d in dirs:
-        _write(d / f"{HOST_NAME}.json", manifest, opts.dry_run)
-        done.append(f"native host  {d / (HOST_NAME + '.json')}")
-    if not dirs:
-        done.append("native host  no Chromium-family browser profile found; pass --browser-dir <its user data dir>")
+    if windows and not opts.browser_dir:
+        path = home / f"{HOST_NAME}.json"
+        _write(path, manifest, opts.dry_run)
+        keys = _register_windows(path, opts.dry_run)
+        done += [f"native host  {k}" for k in keys] or ["native host  no Chromium-family browser found for this user"]
+    else:
+        dirs = _host_dirs(opts.browser_dir)
+        for d in dirs:
+            _write(d / f"{HOST_NAME}.json", manifest, opts.dry_run)
+            done.append(f"native host  {d / (HOST_NAME + '.json')}")
+        if not dirs:
+            done.append("native host  no Chromium-family browser profile found; pass --browser-dir <its user data dir>")
     done.append("then, once: chrome://extensions → turn on Developer mode → Load unpacked → choose " + str(target))
     return done
 
