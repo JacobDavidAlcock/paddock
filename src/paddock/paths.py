@@ -24,8 +24,10 @@ def make_private(path: Path) -> None:
         return
     import getpass, subprocess
     user = f"{os.environ.get('USERDOMAIN', '')}\\{getpass.getuser()}".lstrip("\\")
-    subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:{'(OI)(CI)F' if path.is_dir() else 'F'}"],
-                   capture_output=True, check=True)
+    # No inherited entries, full control for this user, and none for the broad groups (Everyone, Authenticated Users,
+    # Users) should a machine give them explicitly. SYSTEM and Administrators may stay: they can read any file anyway.
+    subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:{'(OI)(CI)F' if path.is_dir() else 'F'}",
+                    "/remove:g", "*S-1-1-0", "*S-1-5-11", "*S-1-5-32-545"], capture_output=True, check=True)
 
 
 def ensure_private_dir(path: Path) -> Path:
