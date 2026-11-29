@@ -214,6 +214,7 @@ def serve(port=None, open_browser=True):
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Paddock</title>
+<script>try { const t = localStorage.getItem("pd-theme"); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
 <style>
 /* Paddock: a racecard for your agents. Each agent wears a cloth: its tab handle on the colour of its Chrome tab
    group (the extension's hash, so the dashboard and the tab strip agree). Everything else is neutral; colour is for
@@ -225,15 +226,20 @@ PAGE = r"""<!doctype html>
   --num:"Bahnschrift","DIN Alternate","DIN Next","Roboto Condensed",ui-sans-serif,system-ui,sans-serif;
   --c-blue:#1a73e8;--c-green:#188038;--c-purple:#a142f4;--c-cyan:#007b83;--c-orange:#fa903e;--c-pink:#d01884;--c-yellow:#f9ab00;--c-red:#d93025;
   --c-ink:#ffffff;--c-ink-light:#241f1a;color-scheme:light}
-@media (prefers-color-scheme:dark){:root{--paper:oklch(0.17 0.006 80);--panel:oklch(0.205 0.007 80);--ink:oklch(0.94 0.006 80);
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--paper:oklch(0.17 0.006 80);--panel:oklch(0.205 0.007 80);--ink:oklch(0.94 0.006 80);
   --muted:oklch(0.7 0.01 80);--line:oklch(0.29 0.008 80);--hover:oklch(0.25 0.008 80);--shot:oklch(0.24 0.007 80);
   --amber:oklch(0.8 0.13 75);--amber-soft:oklch(0.25 0.035 75);--green:oklch(0.76 0.15 150);--red:oklch(0.72 0.16 27);
   --on-ink:oklch(0.17 0.006 80);--c-blue:#8ab4f8;--c-green:#81c995;--c-purple:#c58af9;--c-cyan:#78d9ec;--c-orange:#fcad70;
   --c-pink:#ff8bcb;--c-yellow:#fdd663;--c-red:#f28b82;--c-ink:#1c1a17;--c-ink-light:#1c1a17;color-scheme:dark}}
+:root[data-theme=dark]{--paper:oklch(0.17 0.006 80);--panel:oklch(0.205 0.007 80);--ink:oklch(0.94 0.006 80);
+  --muted:oklch(0.7 0.01 80);--line:oklch(0.29 0.008 80);--hover:oklch(0.25 0.008 80);--shot:oklch(0.24 0.007 80);
+  --amber:oklch(0.8 0.13 75);--amber-soft:oklch(0.25 0.035 75);--green:oklch(0.76 0.15 150);--red:oklch(0.72 0.16 27);
+  --on-ink:oklch(0.17 0.006 80);--c-blue:#8ab4f8;--c-green:#81c995;--c-purple:#c58af9;--c-cyan:#78d9ec;--c-orange:#fcad70;
+  --c-pink:#ff8bcb;--c-yellow:#fdd663;--c-red:#f28b82;--c-ink:#1c1a17;--c-ink-light:#1c1a17;color-scheme:dark}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 main{max-width:1180px;margin:0 auto;padding:24px 24px 64px}
-header{display:flex;align-items:baseline;gap:14px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+header{display:flex;align-items:center;gap:14px;padding-bottom:16px;border-bottom:1px solid var(--line)}
 h1{font:600 19px/1 var(--num);letter-spacing:.01em;margin:0}
 .sub{color:var(--muted);font-size:13px}
 h2{font-size:13px;font-weight:600;margin:28px 0 10px;display:flex;gap:8px;align-items:baseline}
@@ -252,6 +258,7 @@ button{font:inherit;font-size:13px;font-weight:550;border:1px solid var(--line);
 button:hover{border-color:var(--muted)}button:focus-visible,input:focus-visible,.shot:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 button.primary{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}button.primary:hover{opacity:.88}
 button.ghost{border-color:transparent;background:transparent;color:var(--muted);padding:5px 8px;font-weight:500}
+#theme{margin-left:auto;padding:6px;display:grid;place-items:center}#theme svg{width:16px;height:16px;display:block}
 button.ghost:hover{color:var(--ink);background:var(--hover)}button.danger:hover{color:var(--red)}
 .ask{background:var(--amber-soft);border:1px solid color-mix(in oklch,var(--amber) 35%,transparent);border-radius:10px;padding:12px 14px;
   display:flex;gap:12px;align-items:center;margin-bottom:8px}
@@ -290,7 +297,8 @@ details{margin-top:24px}summary{cursor:pointer;color:var(--muted);font-size:13px
 @media (max-width:640px){main{padding:16px 16px 48px}.ask{flex-wrap:wrap}.ask .msg{flex-basis:100%}.ask input{flex:1;width:auto}.row{grid-template-columns:56px auto 1fr}.row .ms{display:none}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body><main>
-<header><h1>Paddock</h1><span class="sub" id="status">connecting…</span></header>
+<header><h1>Paddock</h1><span class="sub" id="status">connecting…</span>
+<button class="ghost" id="theme" onclick="toggleTheme()"></button></header>
 <section id="asks"></section>
 <h2>Agents <span class="n" id="agentsN"></span></h2><div id="agents" class="grid"></div>
 <details id="othersBox"><summary id="othersSum"></summary><div id="others" class="others"></div></details>
@@ -477,6 +485,26 @@ function nextPage() {  // the end of the list is on screen (or nearly): fetch th
   if (more && $("activity").open && $("more").getBoundingClientRect().top < innerHeight + 200) { shown += PAGE; more = false; refresh(); }
 }
 addEventListener("scroll", nextPage, {passive: true});
+// Light or dark: the system's until the person picks one here; the icon is the mode a click switches to.
+const SUN = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+  <circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/></svg>`;
+const MOON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+  <path d="M13.5 9.6A5.5 5.5 0 0 1 6.4 2.5a5.5 5.5 0 1 0 7.1 7.1z"/></svg>`;
+const isDark = () => (document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark";
+function showTheme() {
+  const dark = isDark(), b = $("theme");
+  b.innerHTML = dark ? SUN : MOON;
+  b.title = dark ? "Switch to light mode" : "Switch to dark mode";
+  b.setAttribute("aria-label", b.title);
+}
+function toggleTheme() {
+  const next = isDark() ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("pd-theme", next); } catch {}
+  showTheme();
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", showTheme);
+showTheme();
 let busy = false;
 async function refresh() {
   if (busy || document.activeElement?.tagName === "INPUT") return;
