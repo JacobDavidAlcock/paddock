@@ -206,51 +206,82 @@ PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Paddock</title>
 <style>
-:root{--bg:#fbfbfa;--panel:#fff;--ink:#1d1d1f;--muted:#6e6e73;--line:#e8e8ea;--accent:#2f6df6;--ok:#1f9d55;--warn:#c27c0e;--bad:#d1352b;--shadow:0 1px 2px rgba(0,0,0,.04),0 4px 16px rgba(0,0,0,.04)}
-@media (prefers-color-scheme:dark){:root{--bg:#111113;--panel:#1a1a1d;--ink:#f2f2f3;--muted:#9a9aa1;--line:#2a2a2f;--accent:#5b8cff;--shadow:none}}
-*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-main{max-width:1180px;margin:0 auto;padding:28px 24px 64px}
-header{display:flex;align-items:baseline;gap:12px;margin-bottom:28px}
-h1{font-size:20px;font-weight:650;letter-spacing:-.01em;margin:0}
-.sub{color:var(--muted);font-size:13px}.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--muted);margin-right:6px;vertical-align:1px}
-.live .dot,.dot.live{background:var(--ok)}.dot.paused{background:var(--warn)}.dot.err{background:var(--bad)}
-h2{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:32px 0 12px}
-.ask{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:12px;padding:16px 18px;display:flex;gap:16px;align-items:center;box-shadow:var(--shadow);margin-bottom:10px}
-.ask.approve{border-left-color:var(--warn)}.ask .msg{flex:1;min-width:0}.ask .q{font-size:15px;font-weight:550}.ask .who{color:var(--muted);font-size:12.5px;margin-top:2px}
-.ask input{border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:8px;padding:7px 10px;font:inherit;width:180px}
-button{font:inherit;font-weight:550;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:7px 13px;cursor:pointer;transition:background .12s,border-color .12s}
-button:hover{border-color:var(--muted)}button.primary{background:var(--accent);border-color:var(--accent);color:#fff}button.primary:hover{filter:brightness(1.07)}
-button.danger:hover{border-color:var(--bad);color:var(--bad)}button.ghost{border-color:transparent;background:transparent;color:var(--muted);padding:5px 8px}button.ghost:hover{color:var(--ink);background:var(--line)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:var(--shadow);display:flex;flex-direction:column}
-.shot{aspect-ratio:16/10;background:var(--line);position:relative;overflow:hidden}.shot img{width:100%;height:100%;object-fit:cover;object-position:top left;display:block;transition:opacity .25s}.shot img[src=""]{visibility:hidden}
-.badge{position:absolute;top:10px;right:10px;background:rgba(0,0,0,.62);color:#fff;font-size:11.5px;font-weight:600;border-radius:6px;padding:2px 7px;backdrop-filter:blur(6px)}
-.badge.paused{background:var(--warn)}
-.body{padding:12px 14px 10px;display:flex;flex-direction:column;gap:3px;flex:1}
-.title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.host{color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.last{font-size:12.5px;color:var(--muted);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}.last.err{color:var(--bad)}
-.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}.chip{font-size:11.5px;border:1px solid var(--line);border-radius:999px;padding:1px 8px;color:var(--muted)}
-.actions{display:flex;gap:4px;padding:6px 8px 10px;border-top:1px solid var(--line)}
-.empty{border:1px dashed var(--line);border-radius:14px;padding:40px;text-align:center;color:var(--muted)}.empty code{background:var(--line);border-radius:6px;padding:2px 6px;color:var(--ink)}
-.feed{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
-.row{display:grid;grid-template-columns:72px 44px 1fr 64px;gap:10px;padding:8px 14px;border-top:1px solid var(--line);font-size:13px;align-items:baseline}.row:first-child{border-top:0}
-.row .t{color:var(--muted);font-variant-numeric:tabular-nums}.row .h{font-weight:600}.row .ms{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
-.row .what{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row.err .what{color:var(--bad);white-space:normal}
-details{margin-top:28px}summary{cursor:pointer;color:var(--muted);font-size:13px}
-.others{margin-top:10px;display:flex;flex-direction:column;gap:6px}.other{display:flex;gap:10px;align-items:center;font-size:13px}.other span{color:var(--muted)}
-.shot{cursor:zoom-in}
-.big{position:fixed;inset:0;background:rgba(10,10,12,.78);backdrop-filter:blur(4px);display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;z-index:10}
-.big.open{display:flex}.big img{width:min(1100px,100%);height:auto;max-height:calc(100vh - 100px);object-fit:contain;border-radius:10px;background:var(--panel);box-shadow:0 12px 48px rgba(0,0,0,.45)}.big img[src=""]{min-width:min(640px,100%);min-height:360px}
-.bigbar{display:flex;align-items:center;gap:10px;color:#fff;font-size:13px}.bigbar .dot{background:var(--ok)}.bigbar button{background:rgba(255,255,255,.12);border-color:transparent;color:#fff}
-.off{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--bad);color:#fff;border-radius:10px;padding:8px 14px;font-size:13px;display:none}
+/* Paddock: a racecard for your agents. Each agent wears a cloth: its tab handle on the colour of its Chrome tab
+   group (the extension's hash, so the dashboard and the tab strip agree). Everything else is neutral; colour is for
+   state. Contrast (WCAG): ink/paper 15.6, muted/panel 5.9, amber 4.8, green 5.1, red 5.5; dark: 16.0, 6.7, 9.4, 8.8,
+   6.7; every cloth's text 4.5 or more. */
+:root{--paper:oklch(0.982 0.004 80);--panel:oklch(0.995 0.002 80);--ink:oklch(0.24 0.012 70);--muted:oklch(0.5 0.012 70);
+  --line:oklch(0.9 0.006 80);--hover:oklch(0.955 0.005 80);--shot:oklch(0.93 0.005 80);--amber:oklch(0.56 0.13 62);
+  --amber-soft:oklch(0.96 0.04 85);--green:oklch(0.52 0.13 150);--red:oklch(0.54 0.19 27);--on-ink:oklch(0.99 0.002 80);
+  --num:"Bahnschrift","DIN Alternate","DIN Next","Roboto Condensed",ui-sans-serif,system-ui,sans-serif;
+  --c-blue:#1a73e8;--c-green:#188038;--c-purple:#a142f4;--c-cyan:#007b83;--c-orange:#fa903e;--c-pink:#d01884;--c-yellow:#f9ab00;--c-red:#d93025;
+  --c-ink:#ffffff;--c-ink-light:#241f1a;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--paper:oklch(0.17 0.006 80);--panel:oklch(0.205 0.007 80);--ink:oklch(0.94 0.006 80);
+  --muted:oklch(0.7 0.01 80);--line:oklch(0.29 0.008 80);--hover:oklch(0.25 0.008 80);--shot:oklch(0.24 0.007 80);
+  --amber:oklch(0.8 0.13 75);--amber-soft:oklch(0.25 0.035 75);--green:oklch(0.76 0.15 150);--red:oklch(0.72 0.16 27);
+  --on-ink:oklch(0.17 0.006 80);--c-blue:#8ab4f8;--c-green:#81c995;--c-purple:#c58af9;--c-cyan:#78d9ec;--c-orange:#fcad70;
+  --c-pink:#ff8bcb;--c-yellow:#fdd663;--c-red:#f28b82;--c-ink:#1c1a17;--c-ink-light:#1c1a17;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:1180px;margin:0 auto;padding:24px 24px 64px}
+header{display:flex;align-items:baseline;gap:14px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+h1{font:600 19px/1 var(--num);letter-spacing:.01em;margin:0}
+.sub{color:var(--muted);font-size:13px}
+h2{font-size:13px;font-weight:600;margin:28px 0 10px;display:flex;gap:8px;align-items:baseline}
+h2 .n{color:var(--muted);font:500 13px var(--num);font-variant-numeric:tabular-nums}
+.cloth{display:inline-block;text-align:center;min-width:30px;height:20px;padding:0 6px;border-radius:4px;font:600 12.5px/20px var(--num);
+  letter-spacing:.02em;font-variant-numeric:tabular-nums;color:var(--c-ink);background:var(--c-blue);flex:none}
+.cloth.blue{background:var(--c-blue)}.cloth.green{background:var(--c-green)}.cloth.purple{background:var(--c-purple)}
+.cloth.cyan{background:var(--c-cyan)}.cloth.pink{background:var(--c-pink)}.cloth.red{background:var(--c-red)}
+.cloth.orange{background:var(--c-orange);color:var(--c-ink-light)}.cloth.yellow{background:var(--c-yellow);color:var(--c-ink-light)}
+.state{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);white-space:nowrap}
+.state i{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.state.live{color:var(--green)}.state.need{color:var(--amber)}.state.paused{color:var(--amber)}.state.err{color:var(--red)}
+.state.paused i{border-radius:1px}.state.need i{border-radius:1px;transform:rotate(45deg)}
+button{font:inherit;font-size:13px;font-weight:550;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:7px;
+  padding:6px 12px;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+button:hover{border-color:var(--muted)}button:focus-visible,input:focus-visible,.shot:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+button.primary{background:var(--ink);border-color:var(--ink);color:var(--on-ink)}button.primary:hover{opacity:.88}
+button.ghost{border-color:transparent;background:transparent;color:var(--muted);padding:5px 8px;font-weight:500}
+button.ghost:hover{color:var(--ink);background:var(--hover)}button.danger:hover{color:var(--red)}
+.ask{background:var(--amber-soft);border:1px solid color-mix(in oklch,var(--amber) 35%,transparent);border-radius:10px;padding:12px 14px;
+  display:flex;gap:12px;align-items:center;margin-bottom:8px}
+.ask .msg{flex:1;min-width:0}.ask .q{font-size:15px;font-weight:600}.ask .who{color:var(--muted);font-size:12.5px;margin-top:2px;display:flex;gap:8px;align-items:center}
+.ask input{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:7px;padding:6px 10px;font:inherit;font-size:13px;width:170px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+.card.asking{border-color:color-mix(in oklch,var(--amber) 55%,transparent)}
+.shot{aspect-ratio:16/10;background:var(--shot);position:relative;overflow:hidden;cursor:zoom-in;border-bottom:1px solid var(--line)}
+.shot img{width:100%;height:100%;object-fit:cover;object-position:top left;display:block}.shot img[src=""]{visibility:hidden}
+.shot .flag{position:absolute;left:10px;top:10px;background:var(--panel);color:var(--amber);border-radius:5px;padding:2px 8px;font-size:12px;font-weight:600}
+.body{padding:10px 12px 8px;display:flex;flex-direction:column;gap:4px;flex:1}
+.top{display:flex;align-items:center;gap:8px;min-width:0}.title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.meta,.last{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.last{color:var(--ink)}.last.err{color:var(--red)}.last time{color:var(--muted);font-family:var(--num);font-variant-numeric:tabular-nums}
+.actions{display:flex;gap:2px;padding:4px 6px 6px}
+.empty{border:1px dashed var(--line);border-radius:10px;padding:36px;text-align:center;color:var(--muted)}
+code{font:12.5px ui-monospace,"Cascadia Mono",Consolas,monospace;background:var(--hover);border-radius:5px;padding:1px 6px;color:var(--ink)}
+.feed{border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:64px auto 1fr 56px;gap:12px;padding:7px 2px;border-bottom:1px solid var(--line);font-size:13px;align-items:center}
+.row .t,.row .ms{color:var(--muted);font:13px var(--num);font-variant-numeric:tabular-nums}.row .ms{text-align:right}
+.row .what{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row.err .what{color:var(--red);white-space:normal}
+details{margin-top:24px}summary{cursor:pointer;color:var(--muted);font-size:13px}
+.others{margin-top:8px;display:flex;flex-direction:column;gap:4px}.other{display:flex;gap:10px;align-items:center;font-size:13px}.other span{color:var(--muted)}
+.off{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--red);color:#fff;border-radius:8px;padding:8px 14px;font-size:13px;display:none}
+.big{position:fixed;inset:0;background:color-mix(in oklch,var(--paper) 55%,black 45%);display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;z-index:10}
+.big.open{display:flex}.big img{width:min(1100px,100%);height:auto;max-height:calc(100vh - 100px);object-fit:contain;border-radius:8px;background:var(--panel);border:1px solid var(--line)}
+.big img[src=""]{min-width:min(640px,100%);min-height:360px}
+.bigbar{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:5px 6px 5px 10px;font-size:13px}
+@media (max-width:640px){main{padding:16px 16px 48px}.ask{flex-wrap:wrap}.ask .msg{flex-basis:100%}.ask input{flex:1;width:auto}.row{grid-template-columns:56px auto 1fr}.row .ms{display:none}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body><main>
-<header><h1>Paddock</h1><span class="sub" id="status"><span class="dot"></span>connecting…</span></header>
+<header><h1>Paddock</h1><span class="sub" id="status">connecting…</span></header>
 <section id="asks"></section>
-<h2>Agents</h2><div id="agents" class="grid"></div>
+<h2>Agents <span class="n" id="agentsN"></span></h2><div id="agents" class="grid"></div>
 <details id="othersBox"><summary id="othersSum"></summary><div id="others" class="others"></div></details>
 <h2>Activity</h2><div id="feed" class="feed"></div>
 </main><div class="big" id="big" onclick="if (event.target === this) collapse()">
-<div class="bigbar"><span class="dot"></span><span>live · <b id="bigTitle"></b></span><button onclick="collapse()">Close (Esc)</button></div>
+<div class="bigbar"><span id="bigTitle"></span><span class="state live"><i></i>live</span><button class="ghost" onclick="collapse()">Close (Esc)</button></div>
 <img id="bigImg" alt="" src=""></div><div class="off" id="off">Lost contact with the daemon. Retrying…</div>
 <script>
 const TOKEN = new URLSearchParams(location.search).get("t") || "";
@@ -336,7 +367,7 @@ let big = {tab: null, ctl: null, url: null};
 function expand(tab) {
   collapse();
   big = {tab, ctl: new AbortController(), url: null};
-  $("bigTitle").textContent = tab;
+  $("bigTitle").innerHTML = cloth(tab, keys[tab] || "agent");
   $("big").classList.add("open");
   const mine = big;
   pump([tab], 1024, 12, (_, bytes) => { if (big === mine) $("bigImg").src = big.url = frameUrl(big.url, bytes); }, mine.ctl.signal).catch(() => {});
@@ -353,16 +384,30 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) { live([]); if (big.tab) { const tab = big.tab; collapse(); big.resume = tab; } }
   else { refresh(); if (big.resume) expand(big.resume); }
 });
+// An agent's colour: the extension's hash of the same key, so a card matches its tab group in Chrome.
+const COLORS = ["blue", "green", "purple", "cyan", "orange", "pink", "yellow", "red"];
+const keyOf = t => t.label || t.task || t.name || "agent";
+const colorOf = key => { let h = 0; for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
+const cloth = (tab, key) => `<span class="cloth ${colorOf(key)}" title="${esc(key)}">${esc(tab)}</span>`;
+let keys = {};  // tab -> its agent's key, for the activity feed and the enlarged view
+function stateOf(t, now) {
+  if (t.ask) return ["need", t.ask.kind === "approve" ? "needs approval" : "needs you"];
+  if (t.paused) return ["paused", "paused"];
+  if (t.last && t.last.error) return ["err", "error"];
+  return t.last && now - t.last.at < 30 ? ["live", "working"] : ["", "idle"];
+}
 function render(s) {
   const now = s.now, held = s.tabs.filter(t => t.held), others = s.tabs.filter(t => !t.held && t.url.startsWith("http"));
   const asks = s.tabs.filter(t => t.ask);
+  keys = Object.fromEntries(s.tabs.map(t => [t.tab, keyOf(t)]));
   const activeN = held.filter(t => t.last && now - t.last.at < 30).length;
-  $("status").className = "sub" + (activeN ? " live" : "");
-  $("status").innerHTML = `<span class="dot"></span>${held.length ? held.length + " agent tab" + (held.length > 1 ? "s" : "") + (activeN ? ` · ${activeN} working` : " · idle") : "no agents"}`;
+  $("status").innerHTML = !held.length ? "no agents" : `<span class="state ${asks.length ? "need" : activeN ? "live" : ""}"><i></i>${
+    asks.length ? asks.length + " waiting for you" : activeN ? activeN + " working" : "all idle"}</span>`;
+  $("agentsN").textContent = held.length || "";
   $("asks").innerHTML = asks.length ? "<h2>Needs you</h2>" + asks.map(t => `
-    <div class="ask ${t.ask.kind}"><div class="msg"><div class="q">${esc(t.ask.message)}</div>
-      <div class="who">${esc(t.label || "An agent")} · ${esc(t.tab)} · ${esc(host(t.url))}</div></div>
-      <input placeholder="Note (optional)" id="note-${t.tab}">
+    <div class="ask"><div class="msg"><div class="q">${esc(t.ask.message)}</div>
+      <div class="who">${cloth(t.tab, keyOf(t))}${esc(t.label || "An agent")} · ${esc(host(t.url))}</div></div>
+      <input placeholder="Note (optional)" id="note-${t.tab}" aria-label="Note for ${esc(t.tab)}">
       <button class="ghost" onclick="act('show','${t.tab}')">Open tab</button>
       ${t.ask.kind === "approve"
         ? `<button class="danger" onclick="answer('${t.tab}','deny','${esc(t.ask.id)}')">Deny</button>
@@ -372,20 +417,21 @@ function render(s) {
   const keep = new Set();
   $("agents").innerHTML = held.length ? held.map(t => {
     keep.add(t.tab);
-    const err = t.last && t.last.error, live = t.last && now - t.last.at < 30;
-    const state = t.paused ? "paused" : err ? "err" : live ? "live" : "";
-    return `<div class="card"><div class="shot" onclick="expand('${t.tab}')" title="Watch live"><img data-tab="${t.tab}" alt="" src="${thumbs[t.tab] || ""}">
-        <span class="badge ${t.paused ? "paused" : ""}">${esc(t.tab)}${t.paused ? " · paused" : ""}</span></div>
-      <div class="body"><div class="title"><span class="dot ${state}"></span>${esc(t.title || host(t.url) || "New tab")}</div>
-        <div class="host">${esc(host(t.url))}</div>
-        ${(t.label || t.task || t.context || t.mark) ? `<div class="chips">${[t.label, t.task && "task: " + t.task, t.context && "context: " + t.context, t.mark].filter(Boolean).map(c => `<span class="chip">${esc(c)}</span>`).join("")}</div>` : ""}
-        <div class="last ${err ? "err" : ""}">${t.last ? esc(err ? err : describe(t.last)) + " · " + ago(now, t.last.at) : "no actions yet"}</div></div>
+    const [state, label] = stateOf(t, now), err = t.last && t.last.error;
+    const meta = [host(t.url), t.label, t.task && "task " + t.task, t.context && "context " + t.context, t.mark].filter(Boolean);
+    return `<div class="card ${t.ask ? "asking" : ""}">
+      <div class="shot" onclick="expand('${t.tab}')" onkeydown="if(event.key==='Enter')expand('${t.tab}')" tabindex="0" title="Watch live" role="button" aria-label="Watch ${esc(t.tab)} live">
+        <img data-tab="${t.tab}" alt="" src="${thumbs[t.tab] || ""}">${t.paused ? `<span class="flag">Paused</span>` : ""}</div>
+      <div class="body">
+        <div class="top">${cloth(t.tab, keyOf(t))}<span class="title">${esc(t.title || host(t.url) || "New tab")}</span><span class="state ${state}"><i></i>${label}</span></div>
+        <div class="meta">${meta.map(esc).join(" · ")}</div>
+        <div class="last ${err ? "err" : ""}">${t.last ? esc(err ? err : describe(t.last)) + ` <time>${ago(now, t.last.at)}</time>` : `<span class="meta">no actions yet</span>`}</div></div>
       <div class="actions"><button class="ghost" onclick="act('show','${t.tab}')">Show</button>
-        <button class="ghost" onclick="window.open('/replay/${t.tab}?t=' + encodeURIComponent(TOKEN), '_blank', 'noopener')">Replay</button>
         <button class="ghost" onclick="act('takeover','${t.tab}')">Take over</button>
         ${t.paused ? `<button class="ghost" onclick="act('resume','${t.tab}')">Resume</button>` : `<button class="ghost" onclick="act('pause','${t.tab}')">Pause</button>`}
+        <button class="ghost" onclick="window.open('/replay/${t.tab}?t=' + encodeURIComponent(TOKEN), '_blank', 'noopener')">Replay</button>
         <span style="flex:1"></span><button class="ghost danger" onclick="if(confirm('Close ${t.tab}?'))act('close','${t.tab}')">Close</button></div></div>`;
-  }).join("") : `<div class="empty">No agent is using your browser right now.<br><br>Agents appear here as soon as they run <code>paddock</code>.</div>`;
+  }).join("") : `<div class="empty">No agent is using your browser right now.<br>They appear here as soon as they run <code>paddock</code>.</div>`;
   live(held.map(t => t.tab));
   for (const tab in thumbs) if (!keep.has(tab)) { URL.revokeObjectURL(thumbs[tab]); delete thumbs[tab]; }
   if (big.tab && !keep.has(big.tab)) collapse();  // its tab closed
@@ -393,8 +439,8 @@ function render(s) {
   $("othersSum").textContent = `Your other tabs (${others.length})`;
   $("others").innerHTML = others.map(t => `<div class="other"><b>${esc(t.tab)}</b> ${esc(t.title || "")} <span>${esc(host(t.url))}</span></div>`).join("");
   $("feed").innerHTML = s.journal.length ? s.journal.slice(0, 40).map(e => `
-    <div class="row ${e.error ? "err" : ""}"><span class="t">${clock(e.at)}</span><span class="h">${esc(e.tab)}</span>
-      <span class="what">${esc(e.error ? describe(e) + " — " + e.error : describe(e))}</span><span class="ms">${e.ms} ms</span></div>`).join("")
+    <div class="row ${e.error ? "err" : ""}"><span class="t">${clock(e.at)}</span>${cloth(e.tab, keys[e.tab] || "agent")}
+      <span class="what">${esc(e.error ? describe(e) + ": " + e.error : describe(e))}</span><span class="ms">${e.ms} ms</span></div>`).join("")
     : `<div class="row"><span></span><span></span><span class="what" style="color:var(--muted)">Nothing yet.</span><span></span></div>`;
 }
 let busy = false;
