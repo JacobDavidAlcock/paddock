@@ -6,7 +6,7 @@ on:
 
 jobs:
   test:
-    name: ${{ matrix.os }} / Python ${{ matrix.python }}${{ matrix.browser && '' || ' (unit)' }}
+    name: ${{ matrix.os }} / Python ${{ matrix.python }} / ${{ matrix.browser && 'full' || 'unit tests' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
