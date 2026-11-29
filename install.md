@@ -18,6 +18,21 @@ print(new_tab("about:blank"))
 PY
 ```
 
+### On Windows
+
+The same commands work in Git Bash, which is the shell Claude Code uses on Windows. In PowerShell, pipe a here-string
+instead, and set `$OutputEncoding` first: PowerShell 5.1 otherwise turns every non-ASCII character in your script into `?`.
+
+```powershell
+$OutputEncoding = [Text.UTF8Encoding]::new()
+@'
+print(new_tab("about:blank"))
+'@ | paddock
+```
+
+Install with a Python from uv or python.org, not the Microsoft Store one. The Store Python takes about twice as long
+to start, and every `paddock` call starts one. `uv tool install --python 3.12` above does this.
+
 If that prints a tab handle (`tab t1`), make your agent pick paddock and stop:
 
 ```bash
@@ -56,7 +71,8 @@ Default to no. Run `paddock recordings enable` only after yes; otherwise
 
 If Chrome is closed, skip this: paddock ticks the checkbox below in Chrome's
 Local State and launches Chrome in the background. Only the one
-"Allow remote debugging?" dialog remains, once per Chrome run. Set
+"Allow remote debugging?" dialog remains, once per Chrome run (and again after
+`paddock --reload`, which opens a new connection). Set
 `PD_PRESET_INSPECT_TOGGLE=0` to keep paddock from editing Local State.
 
 If Chrome is already running:
