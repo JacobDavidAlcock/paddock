@@ -83,7 +83,7 @@ def chrome_with_extension(tmp_path):
     env["PD_CDP_WS"] = f"ws://127.0.0.1:{port}{path}"
     site = Site(PAGES)
     yield env, site, setup.stdout
-    subprocess.run([sys.executable, "-c", "from paddock.admin import restart_daemon; restart_daemon()"], env=env, timeout=30)
+    subprocess.run([sys.executable, "-c", "from paddock import zygote; zygote.stop(); from paddock.admin import restart_daemon; restart_daemon()"], env=env, timeout=30)
     chrome.kill()
     site.server.shutdown()
 

@@ -2,7 +2,7 @@
 else, and any script the zygote declines, takes the normal path in run.py.
 
 This module runs before every script, so it imports almost nothing: no json, pathlib, re or socket.py
-(each costs milliseconds), only os, sys, marshal, array and the C _socket module."""
+(each costs milliseconds), only os, sys, marshal, array, the C _socket module and, on Windows, _winapi."""
 import os, sys
 
 
@@ -44,23 +44,39 @@ def _via_zygote(code, tab, args):
     named = _env("PD_NAME", "BU_NAME")
     if named and named != "default" and not _env("PD_CDP_URL", "BU_CDP_URL", "PD_CDP_WS", "BU_CDP_WS"):
         return None  # a named local daemon may become an owner alias: run.py decides that
+    import _socket, marshal
+    request = {"code": code, "tab": tab, "args": args, "cwd": os.getcwd(), "env": dict(os.environ),
+               "package": os.path.dirname(os.path.realpath(__file__)), "python": sys.version}
     path = sock_path()
-    if not os.path.exists(path):
-        return None
-    import _socket, array, marshal
-    s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
     try:
-        s.connect(path)
+        if sys.platform == "win32":  # loopback TCP with a token; the worker copies our stdout/stderr handles itself
+            import _winapi
+            with open(path[:-len(".sock")] + ".port") as f:
+                port, request["token"] = f.read().split()
+            request.update(pid=os.getpid(), handles=[_winapi.GetStdHandle(_winapi.STD_OUTPUT_HANDLE),
+                                                     _winapi.GetStdHandle(_winapi.STD_ERROR_HANDLE)])
+            s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+            address = ("127.0.0.1", int(port))
+        else:
+            s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            address = path
+    except (OSError, ValueError):
+        return None
+    try:
+        s.connect(address)
     except OSError:
         s.close()
         return None
-    body = marshal.dumps({"code": code, "tab": tab, "args": args, "cwd": os.getcwd(), "env": dict(os.environ),
-                          "package": os.path.dirname(os.path.realpath(__file__)), "python": sys.version})
+    body = marshal.dumps(request)
     reply = b""
     try:
-        fds = array.array("i", [0, 1, 2])
-        s.sendmsg([len(body).to_bytes(8, "big")], [(_socket.SOL_SOCKET, _socket.SCM_RIGHTS, fds)])
-        s.sendall(body)
+        if sys.platform == "win32":
+            s.sendall(len(body).to_bytes(8, "big") + body)
+        else:
+            import array
+            fds = array.array("i", [0, 1, 2])
+            s.sendmsg([len(body).to_bytes(8, "big")], [(_socket.SOL_SOCKET, _socket.SCM_RIGHTS, fds)])
+            s.sendall(body)
         while not reply.endswith(b"\n"):
             chunk = s.recv(4096)
             if not chunk:
@@ -81,7 +97,7 @@ def _via_zygote(code, tab, args):
 def main():
     args = sys.argv[1:]
     tab = _tab_arg(args)
-    if tab is None or sys.platform == "win32" or os.environ.get("PD_ZYGOTE") == "0" or sys.stdin.isatty():
+    if tab is None or os.environ.get("PD_ZYGOTE") == "0" or sys.stdin.isatty():
         from . import run
         return run.main()
     sys.stdin.reconfigure(encoding="utf-8-sig")  # as run.py does: scripts are UTF-8 whatever the locale

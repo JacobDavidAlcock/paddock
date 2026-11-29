@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the zygote needs fork")
+WINDOWS = sys.platform == "win32"
 
 
 def _wait_for_zygote(run):
@@ -19,6 +19,8 @@ def _wait_for_zygote(run):
     finally:
         os.environ.clear()
         os.environ.update(old)
+    if WINDOWS:
+        path = path.with_suffix(".port")  # loopback TCP and a token there, not a Unix socket
     deadline = time.time() + 15
     while not path.exists() and time.time() < deadline:
         time.sleep(0.05)
@@ -30,6 +32,10 @@ def test_scripts_run_in_the_warm_interpreter_like_a_cold_start(browser, tmp_path
     fast = lambda code, tab=None, **kw: run(code, tab, module="paddock.fast", **kw)
     tab = fast("print(new_tab('about:blank'))").split()[-1]  # cold: starts the zygote
     _wait_for_zygote(run)
+    if WINDOWS:  # its workers are still importing paddock: until one is ready, calls run cold
+        deadline = time.time() + 15
+        while fast("import os; print(os.environ.get('PD_IN_ZYGOTE'))").strip() != "1" and time.time() < deadline:
+            time.sleep(0.2)
     out = fast("import os; print(os.environ.get('PD_IN_ZYGOTE'), page_info()['url'])", tab)
     assert out.strip() == "1 about:blank"  # ran in a forked child, on the script's own tab
     err = fast("import sys; print('to stderr', file=sys.stderr); sys.exit(3)", tab, check=False)
@@ -66,15 +72,26 @@ def test_a_stalled_or_broken_caller_never_blocks_the_others(browser):
     finally:
         os.environ.clear()
         os.environ.update(old)
-    stalled = socket.socket(socket.AF_UNIX)
-    stalled.connect(path)  # connects and never sends
-    broken = socket.socket(socket.AF_UNIX)
-    broken.connect(path)
-    r, w = os.pipe()
-    broken.sendmsg([(5).to_bytes(8, "big")], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [r, w, w]))])
-    broken.sendall(b"junk!")  # not a valid request
+    if WINDOWS:
+        port = int(open(path[:-len(".sock")] + ".port").read().split()[0])
+        stalled = socket.create_connection(("127.0.0.1", port))  # connects and never sends
+        broken = socket.create_connection(("127.0.0.1", port))
+        broken.sendall((5).to_bytes(8, "big") + b"junk!")  # not a valid request
+        fds = ()
+    else:
+        stalled = socket.socket(socket.AF_UNIX)
+        stalled.connect(path)  # connects and never sends
+        broken = socket.socket(socket.AF_UNIX)
+        broken.connect(path)
+        fds = os.pipe()
+        r, w = fds
+        broken.sendmsg([(5).to_bytes(8, "big")], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [r, w, w]))])
+        broken.sendall(b"junk!")  # not a valid request
     t0 = time.monotonic()
     assert fast("print('still serving')").strip() == "still serving"
     assert time.monotonic() - t0 < 3
-    stalled.close(); broken.close(); os.close(r); os.close(w)
+    stalled.close(); broken.close()
+    for fd in fds:
+        os.close(fd)
+    time.sleep(1.5)  # Windows: the zygote replaces the workers those two took
     assert fast("import os; print(os.environ.get('PD_IN_ZYGOTE'))").strip() == "1"  # the same zygote, alive

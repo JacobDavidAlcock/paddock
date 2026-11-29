@@ -5,7 +5,11 @@ then forks a child per script: the child gets the caller's stdout/stderr (passed
 socket), cwd and environment, runs the script exactly as the CLI would, and exits. Every script
 still starts from a fresh copy of the zygote, so nothing leaks between scripts.
 
-POSIX only. One per daemon name and runtime dir, next to the daemon's socket (same 0700 dir).
+Windows cannot fork, so there the zygote keeps a few workers that have already imported paddock. It
+hands each caller's connection (loopback TCP, with a token) to one of them and starts a replacement;
+the worker copies the caller's stdout/stderr handles out of its process, runs the script and exits.
+
+One per daemon name and runtime dir, next to the daemon's socket (same private dir).
 It exits when idle for PD_ZYGOTE_IDLE seconds, and as soon as paddock's code or agent_helpers.py
 changes (the next call falls back to a cold start, which starts a new zygote)."""
 import marshal, os, select, signal, socket, sys, time
@@ -18,6 +22,8 @@ FINGERPRINT = ("PD_NAME", "PD_HOME", "PADDOCK_HOME", "XDG_CONFIG_HOME", "PD_CONF
                "PD_AGENT_WORKSPACE", "PD_CDP_URL", "PD_CDP_WS", "PD_REQUIRE_EXISTING_DAEMON")
 IDLE = float(os.environ.get("PD_ZYGOTE_IDLE", 3600))
 MAX_SCRIPT_BYTES = 32 << 20
+WINDOWS = sys.platform == "win32"
+POOL = 3  # Windows: workers kept warm, so back-to-back calls never wait for one to start
 
 
 def sock_path(name=None):
@@ -36,25 +42,55 @@ def fingerprint(env):
 
 def _code_stamp():
     """mtimes of paddock's own modules and the agent's helpers: a change means a new zygote."""
-    pkg = Path(__file__).resolve().parent
-    files = list(pkg.glob("*.py"))
     from . import paths
-    files.append(paths.workspace_dir() / "agent_helpers.py")
-    return tuple(sorted((str(f), f.stat().st_mtime_ns) for f in files if f.exists()))
+    # scandir, not glob + stat: the listing carries the mtimes (on Windows, a stat per file costs 0.1 ms)
+    with os.scandir(Path(__file__).resolve().parent) as it:
+        stamp = [(e.path, e.stat().st_mtime_ns) for e in it if e.name.endswith(".py")]
+    helpers = paths.workspace_dir() / "agent_helpers.py"
+    if helpers.exists():
+        stamp.append((str(helpers), helpers.stat().st_mtime_ns))
+    return tuple(sorted(stamp))
+
+
+def _caller_stdio(payload):
+    """Windows: stdout/stderr become the caller's own handles, copied out of its process (no fd passing there).
+    Output, and that of any subprocess the script starts, goes straight to the caller's terminal or pipe."""
+    import _winapi, msvcrt
+    caller = _winapi.OpenProcess(0x40, False, payload["pid"])  # PROCESS_DUP_HANDLE
+    try:
+        for target, handle in zip((1, 2), payload["handles"]):
+            if handle:  # 0/None: the caller has no such stream
+                fd = msvcrt.open_osfhandle(_winapi.DuplicateHandle(
+                    caller, handle, _winapi.GetCurrentProcess(), 0, True, _winapi.DUPLICATE_SAME_ACCESS), 0)
+            else:
+                fd = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(fd, target)  # also sets the process's std handle, so subprocesses inherit it
+            os.close(fd)
+    finally:
+        _winapi.CloseHandle(caller)
+    null = os.open(os.devnull, os.O_RDONLY)  # not the pipe from the zygote
+    os.dup2(null, 0)
+    os.close(null)
+    sys.stdout = open(1, "w", encoding="utf-8", errors="replace", closefd=False)
+    sys.stderr = open(2, "w", encoding="utf-8", errors="replace", closefd=False)
 
 
 def _child(payload, fds):
-    """Runs in the forked child: become the caller's `paddock` process, run the script, exit."""
-    for target, fd in zip((0, 1, 2), fds):
-        os.dup2(fd, target)
-        os.close(fd)
+    """Become the caller's `paddock` process and run the script; returns its exit code.
+    POSIX: in the forked child, with the caller's fds. Windows: in a warm worker, fds None."""
+    if fds is None:
+        _caller_stdio(payload)
+    else:
+        for target, fd in zip((0, 1, 2), fds):
+            os.dup2(fd, target)
+            os.close(fd)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # the script's own subprocesses are its business
+        signal.set_wakeup_fd(-1)
     os.chdir(payload["cwd"])
     os.environ.clear()
     os.environ.update(payload["env"])
     os.environ["PD_IN_ZYGOTE"] = "1"
-    signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # the script's own subprocesses are its business
-    signal.set_wakeup_fd(-1)
     import io
     from . import helpers, run
     helpers.OWNER = helpers.ipc.owner()
@@ -77,11 +113,25 @@ def _child(payload, fds):
     try:
         sys.stdout.flush()
         sys.stderr.flush()
-    finally:
-        os._exit(code)
+    except OSError:
+        pass
+    return code
+
+
+def _why_not(payload, mine, stamp):
+    """Why this zygote cannot run the caller's script (it gets a cold start instead), or None."""
+    if fingerprint(payload["env"]) != mine:
+        return "settings differ"
+    if payload.get("package") != str(Path(__file__).resolve().parent) or payload.get("python") != sys.version:
+        return "another paddock install"
+    if stamp is not None and _code_stamp() != stamp:
+        return "code changed"
+    return None
 
 
 def serve():
+    if WINDOWS:
+        return _serve_windows()
     from . import _ipc, helpers, run  # noqa: F401 -- the point: import once, fork many times
     path = sock_path()
     lock = open(path.with_suffix(".lock"), "w")
@@ -142,13 +192,8 @@ def serve():
         except (ValueError, EOFError, TypeError):
             drop(conn, fds)
             return
-        why = None
-        if fingerprint(payload["env"]) != mine:
-            why = "settings differ"
-        elif payload.get("package") != str(Path(__file__).resolve().parent) or payload.get("python") != sys.version:
-            why = "another paddock install"
-        elif _code_stamp() != stamp:
-            why, stale = "code changed", True
+        why = _why_not(payload, mine, stamp)
+        stale = stale or why == "code changed"
         if why:
             reply(conn, f"fallback {why}\n")
             drop(conn, fds)
@@ -166,7 +211,11 @@ def serve():
                 except OSError:
                     pass
             conn.close()
-            _child(payload, fds)
+            code = 1
+            try:
+                code = _child(payload, fds)
+            finally:
+                os._exit(code)  # never back into the zygote's loop
         for fd in fds:
             os.close(fd)
         conn.setblocking(True)
@@ -264,12 +313,161 @@ def serve():
             pass
 
 
+def _serve_windows():
+    """The Windows zygote: accept callers on loopback TCP and hand each to a warm worker (see the module doc)."""
+    import msvcrt, queue, secrets, subprocess, threading
+    from . import _ipc
+    path = sock_path()
+    lock = open(path.with_suffix(".lock"), "w")
+    try:
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return  # another zygote serves this name
+    stamp, token = _code_stamp(), secrets.token_hex(16)
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(64)
+    server.settimeout(1.0)
+    port = path.with_suffix(".port")
+    port.write_text(f"{server.getsockname()[1]} {token}")
+    path.with_suffix(".pid").write_text(str(os.getpid()))
+
+    ready = queue.Queue()  # (worker, its pid): imported paddock and waiting for a caller
+    waiting = set()  # workers not yet given a caller, starting or ready
+    # A venv's python.exe only starts the base interpreter with __PYVENV_LAUNCHER__ set: do that ourselves,
+    # one process per worker instead of two.
+    python, env = sys.executable, None
+    if sys.prefix != sys.base_prefix and getattr(sys, "_base_executable", None):
+        python, env = sys._base_executable, {**os.environ, "__PYVENV_LAUNCHER__": sys.executable}
+
+    def worker():
+        w = subprocess.Popen([python, "-m", "paddock.zygote", "--worker"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, env=env, **_ipc.spawn_kwargs())
+        w.stdin.write(token.encode() + b"\n")
+        w.stdin.flush()
+        waiting.add(w)
+        # Its own pid, not w.pid: a venv's python.exe is a launcher that runs the interpreter as a child.
+        threading.Thread(target=lambda: (line := w.stdout.readline()) and ready.put((w, int(line))), daemon=True).start()
+
+    def top_up():
+        waiting.difference_update([w for w in waiting if w.poll() is not None])
+        for _ in range(POOL - len(waiting)):
+            worker()
+
+    top_up()
+    busy = {}  # worker -> the caller's connection: closing ours before the worker took it would close it for both
+    last = time.monotonic()
+    try:
+        while True:
+            for w in [w for w in busy if w.poll() is not None]:
+                busy.pop(w).close()
+            try:
+                conn, _ = server.accept()
+            except TimeoutError:
+                if not port.exists():
+                    return  # stopped (paddock --reload) or its runtime dir removed while it was starting
+                top_up()
+                if not busy and time.monotonic() - last > IDLE:
+                    return
+                continue
+            last = time.monotonic()
+            if _code_stamp() != stamp:
+                conn.sendall(b"fallback code changed\n")
+                conn.close()
+                return  # the caller's cold start starts a zygote with the new code
+            try:
+                while True:  # never a worker still importing: that would make the call slower than a cold start
+                    w, pid = ready.get_nowait()
+                    if w.poll() is None:
+                        break
+                waiting.discard(w)
+                blob = conn.share(pid)
+                w.stdin.write(len(blob).to_bytes(4, "big") + blob)
+                w.stdin.close()
+                busy[w] = conn
+            except (queue.Empty, OSError):
+                conn.sendall(b"fallback no worker\n")
+                conn.close()
+            top_up()
+    finally:
+        for w in waiting:
+            w.kill()
+        try:
+            if path.with_suffix(".pid").read_text() == str(os.getpid()):
+                port.unlink()
+                path.with_suffix(".pid").unlink()
+        except OSError:
+            pass
+
+
+def _worker():
+    """A warm Windows worker: wait for one caller's connection from the zygote, run its script, exit."""
+    from . import _ipc, helpers, run  # noqa: F401 -- the point: import before the caller arrives
+    print(os.getpid(), flush=True)  # ready: the zygote shares a caller's socket with this process
+    import hmac, threading
+    pipe = sys.stdin.buffer
+    token = pipe.readline().strip().decode()
+    size = int.from_bytes(pipe.read(4) or b"\0", "big")
+    if not size:
+        return  # the zygote went away
+    conn = socket.fromshare(pipe.read(size))
+    conn.settimeout(5)
+
+    def exact(n):
+        buf = b""
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                raise EOFError
+            buf += chunk
+        return buf
+
+    try:
+        n = int.from_bytes(exact(8), "big")
+        if not 0 < n <= MAX_SCRIPT_BYTES:
+            return
+        payload = marshal.loads(exact(n))
+        if not isinstance(payload, dict) or not isinstance(payload.get("env"), dict) \
+                or not isinstance(payload.get("code"), str) or not hmac.compare_digest(str(payload.get("token")), token):
+            return
+        why = _why_not(payload, fingerprint(os.environ), None)  # the zygote checked the code as it handed us the caller
+        if why:
+            conn.sendall(f"fallback {why}\n".encode())
+            return
+    except (OSError, EOFError, ValueError, TypeError):
+        return
+    conn.settimeout(None)
+
+    def hangup():  # a caller that is killed or times out takes its script with it
+        try:
+            conn.recv(1)
+        except OSError:
+            pass
+        os._exit(1)
+    threading.Thread(target=hangup, daemon=True).start()
+    code = 1
+    try:
+        code = _child(payload, None)
+        conn.sendall(f"exit {code}\n".encode())
+    finally:
+        os._exit(code)
+
+
 def spawn():
     """Start a zygote for this caller's settings in the background, unless one is listening."""
-    if sys.platform == "win32" or os.environ.get("PD_ZYGOTE") == "0":
+    if os.environ.get("PD_ZYGOTE") == "0":
         return
     path = sock_path()
-    if path.exists():
+    if WINDOWS:  # its lock, not a connection: the zygote would give a probe one of its warm workers
+        import msvcrt
+        try:
+            with open(path.with_suffix(".lock"), "a") as f:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            return  # alive
+    elif path.exists():
         probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             probe.connect(str(path))
@@ -282,7 +480,7 @@ def spawn():
     from . import _ipc
     log = open(_ipc.log_path(os.environ.get("PD_NAME") or "default").with_suffix(".zygote.log"), "ab")
     subprocess.Popen([sys.executable, "-m", "paddock.zygote"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                     start_new_session=True, close_fds=True)
+                     close_fds=True, **_ipc.spawn_kwargs())
 
 
 def stop(name=None):
@@ -293,7 +491,8 @@ def stop(name=None):
     except (OSError, ValueError):
         pass
     path.unlink(missing_ok=True)
+    path.with_suffix(".port").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    serve()
+    _worker() if sys.argv[1:] == ["--worker"] else serve()

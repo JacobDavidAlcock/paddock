@@ -92,7 +92,7 @@ def harness():
     run = functools.partial(run, tab=tab)
 
     yield run
-    subprocess.run([sys.executable, "-c", "from paddock.admin import restart_daemon; restart_daemon()"], env=env, timeout=30)
+    subprocess.run([sys.executable, "-c", "from paddock import zygote; zygote.stop(); from paddock.admin import restart_daemon; restart_daemon()"], env=env, timeout=30)
     chrome.kill()
     server.shutdown()
     shutil.rmtree(home, ignore_errors=True)
