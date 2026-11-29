@@ -76,7 +76,8 @@ def test_secrets_init_creates_a_private_file_and_ignores_it(tmp_path):
         aces = dict(l.strip().rsplit(":", 1) for l in acl.split(str(f), 1)[1].split("Successfully")[0].splitlines() if l.strip())
         mine = [who for who in aces if who.endswith("\\" + os.environ["USERNAME"])]
         assert mine and aces[mine[0]] == "(F)", acl  # full control for its owner
-        assert set(aces) - set(mine) <= {"NT AUTHORITY\\SYSTEM", "BUILTIN\\Administrators"}, acl  # nobody else
+        # nobody else: OWNER RIGHTS is the file's owner; SYSTEM and Administrators can read any file anyway
+        assert set(aces) - set(mine) <= {"NT AUTHORITY\\SYSTEM", "BUILTIN\\Administrators", "OWNER RIGHTS"}, acl
         assert "(I)" not in acl, acl  # nothing inherited from the folder
     else:
         assert stat.S_IMODE(f.stat().st_mode) == 0o600
