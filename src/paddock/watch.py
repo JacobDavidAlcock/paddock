@@ -421,7 +421,9 @@ function stateOf(t, now) {
   return t.last && now - t.last.at < 30 ? ["live", "working"] : ["", "idle"];
 }
 function render(s) {
-  const now = s.now, held = s.tabs.filter(t => t.held), others = s.tabs.filter(t => !t.held && t.url.startsWith("http"));
+  // In handle order: the daemon lists tabs by recent use, and cards that swap places are hard to follow.
+  const byHandle = (x, y) => x.tab.slice(1) - y.tab.slice(1);
+  const now = s.now, held = s.tabs.filter(t => t.held).sort(byHandle), others = s.tabs.filter(t => !t.held && t.url.startsWith("http"));
   const asks = s.tabs.filter(t => t.ask);
   keys = Object.fromEntries(s.tabs.map(t => [t.tab, keyOf(t)]));
   const activeN = held.filter(t => t.last && now - t.last.at < 30).length;
