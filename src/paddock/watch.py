@@ -6,6 +6,7 @@ questions agents are waiting on, and recent actions; you can answer, take over, 
 Nothing leaves the machine: it talks to the local daemon over its socket."""
 import base64, json, os, secrets, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import _ipc as ipc
@@ -98,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         if kind.startswith("text/html"):
-            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -214,6 +215,7 @@ def serve(port=None, open_browser=True):
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Paddock</title>
+<link rel="icon" href="data:image/png;base64,SULKY">
 <script>try { const t = localStorage.getItem("pd-theme"); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
 <style>
 /* Paddock: a racecard for your agents. Each agent wears a cloth: its tab handle on the colour of its Chrome tab
@@ -517,3 +519,6 @@ async function refresh() {
 }
 refresh(); setInterval(refresh, 1000);
 </script></body></html>"""
+# Sulky, Paddock's horse, the extension's icon too. Inline: the server answers nothing without the token, and a
+# browser asks for an icon without one.
+PAGE = PAGE.replace("SULKY", base64.b64encode((Path(__file__).parent / "extension" / "icon32.png").read_bytes()).decode())

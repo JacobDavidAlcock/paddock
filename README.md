@@ -192,3 +192,6 @@ Windows, and the 8-agent benchmark must stay at 0 errors. See [CONTRIBUTING.md](
 Paddock is a fork of [browser-harness](https://github.com/browser-use/browser-harness) (MIT) by Browser Use, rebuilt
 for parallel agents, speed and privacy. It is independent and not affiliated with Browser Use. MIT: see
 [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+<p align="center"><img src="docs/sulky.png" alt="Sulky, Paddock's horse: a pixel-art chestnut in a red saddle cloth, unimpressed" width="300"></p>
+<p align="center"><sub>Sulky, Paddock's horse. Named for the harness-racing cart, and for the face.</sub></p>
