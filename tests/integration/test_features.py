@@ -86,6 +86,7 @@ def test_a_payment_click_waits_for_the_persons_approval(browser):
     run(f"from paddock.helpers import _send; _send({{'meta': 'answer', 'tab': {tab!r}, 'answer': 'approve', 'person': True}})")
     worker.join(30)
     assert res["out"].strip().endswith("paid")
+    assert "the person approved clicking 'Place order" in res["out"]  # said in the result: the agent never has to guess
 
 
 def test_a_denied_payment_is_not_clicked(browser):

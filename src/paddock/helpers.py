@@ -783,13 +783,16 @@ def click(ref, button="left", clicks=1, observe=True, timeout=5.0):
 
 def _click(ref, button, clicks, observe, timeout):
     r = _point(ref, timeout)
-    if _approve(r, ref):  # the person took time to answer: the page may have moved, so measure again
+    approved = _approve(r, ref)
+    if approved:  # the person took time to answer: the page may have moved, so measure again
         again = _point(ref, timeout)
         if (again["name"], again["risk"]) != (r["name"], r["risk"]):
             raise RuntimeError(f"changed-after-approval: {ref} is now {again['name']!r}, not the {r['name']!r} the person "
                                "approved. Nothing was clicked. snapshot() and ask again.")
         r = again
-    note = f"(click {ref}: covered by {r['covered']}; the click may have hit that instead)\n" if r.get("covered") else ""
+    # In the result, not only on stderr: the agent saw "waiting for the person" and must not have to guess.
+    note = f"(the person approved clicking {r['name']!r})\n" if approved else ""
+    note += f"(click {ref}: covered by {r['covered']}; the click may have hit that instead)\n" if r.get("covered") else ""
     if r.get("session"):
         for kind in ("mousePressed", "mouseReleased"):
             cdp("Input.dispatchMouseEvent", session_id=r["session"], type=kind, x=r["x"], y=r["y"], button=button,
