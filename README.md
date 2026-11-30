@@ -7,11 +7,6 @@ parallel, each in its own tab, and you can watch them all live. Nothing leaves y
 
 ![Claude Code, asked in plain words, sends three sub-agents through three migration guides in one Chrome](docs/agent.gif)
 
-<sub>A real Claude Code run, filmed with <code>bench/demo.py</code>: one request, three sub-agents, a
-checklist checked against the project's own config. 91 s end to end, 30 Paddock calls, 13 tabs. The film shortens
-the model's thinking pauses.
-<a href="docs/agent.mp4">Full quality (MP4)</a>.</sub>
-
 ## Start
 
 ```bash
