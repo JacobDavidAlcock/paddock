@@ -28,7 +28,13 @@ root.innerHTML = '<button onclick="document.getElementById(\\'out\\').textConten
 </script>
 """ + DETECT + "</body></html>"
 
-PAGES = {"/form": FORM, "/other": "<!doctype html><title>Other</title><h1>Other page</h1>"}
+# More controls than a snapshot lists, then a modal: the modal is all a snapshot shows while it is open.
+MODAL = ("<!doctype html><title>Modal</title>" + "".join(f"<button>Item {i}</button>" for i in range(400))
+         + '<dialog id="ask"><h2>Delete?</h2><button>Confirm</button></dialog>'
+         + '<div id="sheet" role="dialog" aria-modal="true" hidden><button>Apply</button></div>'
+         + '<script>document.getElementById("ask").showModal()</script>')
+
+PAGES = {"/form": FORM, "/other": "<!doctype html><title>Other</title><h1>Other page</h1>", "/modal": MODAL}
 
 
 def _ref(snap, needle):
@@ -90,6 +96,18 @@ def test_a_ref_whose_element_the_page_re_rendered_finds_its_replacement(browser)
               tab, check=False)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == "me@example.com" and "was replaced by the page" in out.stderr
+
+
+def test_an_open_modal_is_the_whole_snapshot(browser):
+    run, _ = browser
+    tab = run("print(new_tab('BASE/modal')); wait_for_load()").split()[-1]
+    native = run("print(snapshot())", tab).strip().splitlines()
+    sheet = run("js(\"document.getElementById('ask').close(); document.getElementById('sheet').hidden = false\", world='page'); "
+                "print(snapshot())", tab).strip().splitlines()
+    page = run("js(\"document.getElementById('sheet').hidden = true\", world='page'); print(snapshot())", tab)
+    assert native[0] == 'h2 "Delete?"' and native[1].endswith('button "Confirm"') and len(native) == 2
+    assert len(sheet) == 1 and sheet[0].endswith('button "Apply"')
+    assert 'button "Item 0"' in page and "more: snapshot(limit=600)" in page  # closed: the page again
 
 
 def test_the_page_sees_no_harness(browser):

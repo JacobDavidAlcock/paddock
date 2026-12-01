@@ -573,7 +573,11 @@ const visit = root => {
     lines.push(line);
   }
 };
-const root = within ? document.querySelector(within) : (document.body || document.documentElement);
+// An open modal is the page until it closes, as a screen reader sees it: what is behind it is inert, and could
+// otherwise fill the limit before the modal's own controls are reached.
+const modal = within ? null : [...document.querySelectorAll('dialog, [aria-modal="true"]')]
+  .filter(d => (d.tagName !== "DIALOG" || d.matches(":modal")) && visible(d)).pop();
+const root = within ? document.querySelector(within) : (modal || document.body || document.documentElement);
 if (!root) return "(no element matches " + JSON.stringify(within) + ")";
 visit(root);
 if (more) lines.push("… " + more + " more: snapshot(limit=" + (limit * 2) + ")");
