@@ -416,7 +416,7 @@ def visibility(out):
 
         frames = [(Path(p), max(0.04, shots[i + 1][1] - at) if i + 1 < len(shots) else 0.1)
                   for i, (p, at) in enumerate(shots)]
-        gif(frames, out, 1200, colors=128)
+        gif(frames, out, 1200, colors=128, mp4=True)
     finally:
         w.close()
         b.close()
