@@ -5,12 +5,12 @@
 Paddock lets Claude Code, Codex and Cursor use the Chrome you're already signed into. Many agents work in
 parallel, each in its own tab, and you can watch them all live. Nothing leaves your machine.
 
-![Claude Code, asked in plain words, sends three sub-agents through three migration guides in one Chrome](docs/agent.gif)
+![Claude Code, asked in plain words, sends three sub-agents through three migration guides in one Chrome](https://raw.githubusercontent.com/JacobDavidAlcock/paddock/main/docs/agent.gif)
 
 ## Start
 
 ```bash
-uv tool install --python 3.12 --force -e /path/to/paddock
+uv tool install --python 3.12 paddock-browser
 paddock setup claude      # or: codex, cursor
 ```
 
@@ -21,7 +21,7 @@ other browser tools when you say "my browser", "browser harness" or "paddock". C
 
 ## Many agents, one Chrome
 
-![Eight agents set off at once in eight tabs of one Chrome; each searches Wikipedia for its own topic and lands on its own article, in about 4 s](docs/speed.gif)
+![Eight agents set off at once in eight tabs of one Chrome; each searches Wikipedia for its own topic and lands on its own article, in about 4 s](https://raw.githubusercontent.com/JacobDavidAlcock/paddock/main/docs/speed.gif)
 
 Every Paddock call names its tab (`paddock t3`, `paddock @docs`), so agents never step on each other, even
 Claude Code sub-agents, which all share one session id. In `bench/parallel.py`, 8 such sub-agents collide on
@@ -49,7 +49,7 @@ h1 "Thoroughbred"
 
 ## See every agent, step in any time
 
-![paddock watch: six agents work live in one Chrome; one stops to ask before it pays, you approve, the order goes through](docs/visibility.gif)
+![paddock watch: six agents work live in one Chrome; one stops to ask before it pays, you approve, the order goes through](https://raw.githubusercontent.com/JacobDavidAlcock/paddock/main/docs/visibility.gif)
 
 ```bash
 paddock watch
@@ -165,6 +165,24 @@ result. Run `--tool paddock` and `--tool browser-harness` to compare success rat
   it off). `paddock check-throttle` measures it on your Chrome.
 - Guides for browser mechanics: `paddock guide`. Safety settings: `paddock guide safety`.
 
+## Safety
+
+Agents read web pages, and a page can carry instructions meant for them (prompt injection). Paddock can't stop
+a model from being fooled, so it limits what a fooled agent can do:
+
+- **Payments wait for you.** A click that pays, buys, subscribes or submits card details asks you first, in
+  `paddock watch` or with `paddock answer`. `PD_CONFIRM=destructive` adds deletes and cancellations;
+  `PD_CONFIRM=all` adds every form submit.
+- **Agents never see your passwords.** `login("github")` types them into the page, and with `GITHUB_URL` set, only
+  on that site.
+- **You choose the sites.** `PD_DENY=bank.com` keeps agents off a site, `PD_ALLOW=github.com` keeps them on a list,
+  and `PD_READONLY=1` lets them look but not act.
+- **You can see and stop everything.** Every action is in the journal, every agent tab is live in `paddock watch`,
+  and Take over pauses an agent mid-task.
+
+These guard against an agent's mistakes, whatever their cause. They are not a sandbox: an agent with a shell can
+already do anything you can. `paddock guide safety` has the details.
+
 ## Privacy
 
 Paddock makes no network requests of its own: no telemetry, update checks, crash reports or cloud services
@@ -188,5 +206,5 @@ Paddock is a fork of [browser-harness](https://github.com/browser-use/browser-ha
 for parallel agents, speed and privacy. It is independent and not affiliated with Browser Use. MIT: see
 [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-<p align="center"><img src="docs/sulky.png" alt="Sulky, Paddock's horse: a pixel-art chestnut in a red saddle cloth, unimpressed" width="300"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/JacobDavidAlcock/paddock/main/docs/sulky.png" alt="Sulky, Paddock's horse: a pixel-art chestnut in a red saddle cloth, unimpressed" width="300"></p>
 <p align="center"><sub>Sulky, Paddock's horse. Named for the harness-racing cart, and for the face.</sub></p>
