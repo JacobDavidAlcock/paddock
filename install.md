@@ -9,10 +9,8 @@ Use once. For browser work, read `SKILL.md`.
 
 ## Fast path
 
-From a checkout of this repository:
-
 ```bash
-uv tool install --python 3.12 --force -e /path/to/paddock
+uv tool install --python 3.12 paddock-browser   # or from a checkout: uv tool install --python 3.12 --force -e .
 paddock <<'PY'
 new_tab("about:blank")
 PY

@@ -9,7 +9,7 @@ def main() -> None:
         if exc.name == "mcp" or (exc.name and exc.name.startswith("mcp.")):
             raise SystemExit(
                 "paddock-mcp requires MCP support. "
-                "Install it with: pip install 'paddock[mcp]'"
+                "Install it with: pip install 'paddock-browser[mcp]'"
             ) from None
         raise
 

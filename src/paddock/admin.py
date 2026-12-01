@@ -1003,11 +1003,11 @@ def restart_daemon(name=None, require_clean=False):
 
 
 def _version():
-    """Installed version of the paddock package. Empty string if unknown."""
+    """Installed version of the paddock-browser package. Empty string if unknown."""
     try:
         from importlib.metadata import PackageNotFoundError, version
         try:
-            return version("paddock")
+            return version("paddock-browser")
         except PackageNotFoundError:
             return ""
     except Exception:

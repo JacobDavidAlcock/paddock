@@ -3,8 +3,8 @@ requires = ["setuptools==84.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "paddock"
-version = "0.1.0"
+name = "paddock-browser"
+version = "0.1.1"
 description = "Private, multi-agent browser control for coding agents: drive your real Chrome over CDP with no telemetry and no page footprint."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -26,6 +26,10 @@ dependencies = [
     "pillow==13.0.0",
     "websockets==15.0.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/JacobDavidAlcock/paddock"
+Issues = "https://github.com/JacobDavidAlcock/paddock/issues"
 
 [project.optional-dependencies]
 mcp = ["mcp==2.1.1"]

@@ -3,7 +3,7 @@
 Do this once; after `paddock` prints a tab handle, never repeat install or connection steps during normal browser work.
 
 ```bash
-uv tool install --python 3.12 --force -e /path/to/paddock   # from a checkout of the paddock repository
+uv tool install --python 3.12 paddock-browser   # or from a checkout: uv tool install --python 3.12 --force -e .
 paddock <<'PY'
 print(new_tab("about:blank"))
 PY

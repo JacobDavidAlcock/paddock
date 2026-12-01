@@ -236,5 +236,5 @@ def run_cli(args):
     for line in done:
         print("  " + line)
     if not shutil.which("paddock"):
-        print("\nnote: `paddock` is not on PATH yet: uv tool install -e /path/to/paddock", file=sys.stderr)
+        print("\nnote: `paddock` is not on PATH yet: uv tool install paddock-browser", file=sys.stderr)
     return 0
