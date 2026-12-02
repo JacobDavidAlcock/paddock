@@ -126,6 +126,7 @@ and are printed as `•••` if they reach a script's output. `paddock guide l
 | **Guardrails** | `PD_DENY` / `PD_ALLOW` sites, `PD_READONLY=1` (look, don't act), and a local journal of every action. |
 | **Smaller looks** | `snapshot(within="#results")`, `snapshot(viewport=True)`, and `capture_screenshot(annotate=True)` with refs drawn on. |
 | **Debugging** | `network_log()`, `perf()`, `perf_trace()`, `console_log()`, all local. `paddock guide debugging`. |
+| **MCP** | `paddock-mcp` gives any MCP client the same tools, a tab handle per call ([docs/MCP.md](docs/MCP.md)). Browse them and its quality score [on Glama](https://glama.ai/mcp/servers/JacobDavidAlcock/paddock). |
 
 ## Benchmarks
 
