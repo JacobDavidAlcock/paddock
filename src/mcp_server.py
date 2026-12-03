@@ -25,7 +25,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
 
-from paddock.admin import ensure_daemon
+from paddock.admin import _version, ensure_daemon
 from paddock import helpers
 from paddock.helpers import (
     ask_human,
@@ -78,7 +78,7 @@ INSTRUCTIONS = (
     "browser_responses. Logins, MFA and CAPTCHAs: browser_ask_human. Nothing is sent anywhere but the sites you visit."
 )
 
-SERVER = MCPServer("paddock", instructions=INSTRUCTIONS)
+SERVER = MCPServer("paddock", instructions=INSTRUCTIONS, version=_version())
 
 
 def _normalize(value: Any) -> Any:
