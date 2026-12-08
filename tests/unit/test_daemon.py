@@ -1150,3 +1150,10 @@ def test_dashboard_activity_pages_skip_its_own_tab(monkeypatch):
     last = watch.state(120)
     assert len(last["journal"]) == 100 and not last["more"]  # all of the agent's history, then the end
     assert watch.state(0)["journal"] == [] and watch.state(0)["tabs"][0]["last"]["at"] == 99
+
+
+def test_a_script_in_a_named_tab_reaches_the_journal():
+    """`paddock @docs` sends the tab's name, not its handle: its actions still belong to that tab's journal."""
+    d = _daemon()
+    _run(d, meta("new_tab", name="docs"), req("docs", "Input.dispatchMouseEvent", type="mousePressed", x=5, y=6))
+    assert [e["do"] for e in d.tabs["t1"].journal] == ["new_tab", "Input.dispatchMouseEvent"]

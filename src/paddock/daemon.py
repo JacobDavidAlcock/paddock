@@ -1069,7 +1069,7 @@ class Daemon:
             return
         h = (resp.get("tab") if isinstance(resp, dict) else None) or req.get("tab") or (
             self.owner_tab.get(req.get("owner")) if req.get("owner_explicit") else None)
-        t = self.tabs.get(h) or self.tabs.get(self.by_target.get(h or ""))
+        t = self.tabs.get(h) or self.tabs.get(self.by_target.get(h or "")) or self._named(h)  # `paddock @name`
         if t is None:
             return
         err = resp.get("error") if isinstance(resp, dict) else None
