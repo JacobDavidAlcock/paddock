@@ -1152,8 +1152,66 @@ def test_dashboard_activity_pages_skip_its_own_tab(monkeypatch):
     assert watch.state(0)["journal"] == [] and watch.state(0)["tabs"][0]["last"]["at"] == 99
 
 
+# --- pace ---
+
+
+def test_a_tab_keeps_its_pace_across_calls_and_restarts():
+    d = _daemon()
+    [r] = _run(d, meta("new_tab", pace="human"))
+    assert d.tabs[r["tab"]].pace == "human"
+    assert _run(d, meta("pace", tab="t1"))[0]["pace"] == "human"
+    assert _run(d, meta("tabs"))[0]["tabs"][0]["pace"] == "human"  # list_tabs() shows it
+    again = _daemon(*d.cdp.pages.items())
+    again._load(set(d.cdp.pages))
+    assert again.tabs["t1"].pace == "human"
+    _run(again, meta("pace", tab="t1", pace=None))  # back to the agent's PD_PACE
+    assert again.tabs["t1"].pace is None
+
+
+def test_a_pace_that_does_not_exist_is_refused():
+    d = _daemon()
+    assert _run(d, meta("new_tab", pace="sneaky"))[0]["error"].startswith("bad-pace")
+    assert d.cdp.sent("Target.createTarget") == []
+    _run(d, meta("new_tab"))
+    assert _run(d, meta("pace", tab="t1", pace="slow"))[0]["error"].startswith("bad-pace")
+    assert d.tabs["t1"].pace is None
+
+
+def test_the_cursor_follows_the_tabs_mouse_events():
+    """A human-pace move starts where the pointer last was, even in an earlier script."""
+    d = _daemon()
+    _run(d, meta("new_tab"), req("t1", "Input.dispatchMouseEvent", type="mouseMoved", x=40, y=50))
+    assert _run(d, meta("pace", tab="t1"))[0]["cursor"] == [40, 50]
+
+
+def test_the_journal_shows_a_pace_change_but_not_each_lookup():
+    d = _daemon()
+    _run(d, meta("new_tab"), meta("pace", tab="t1"), meta("pace", tab="t1"), meta("pace", tab="t1", pace="human"))
+    paces = [e for e in d.tabs["t1"].journal if e["do"] == "pace"]
+    assert [e["what"] for e in paces] == ["pace=human"]
+
+
+def test_typed_keys_never_reach_the_journal_and_one_key_is_one_entry():
+    """Human pace types secrets key by key: Shift, like the character, says nothing about what was typed."""
+    d = _daemon()
+    _run(d, meta("new_tab"),
+         req("t1", "Input.dispatchKeyEvent", type="keyDown", key="Shift", code="ShiftLeft"),
+         req("t1", "Input.dispatchKeyEvent", type="keyDown", key="P", code="KeyP"),
+         req("t1", "Input.dispatchKeyEvent", type="char", key="P", text="P"),
+         req("t1", "Input.dispatchKeyEvent", type="keyUp", key="P", code="KeyP"))
+    keys = [e["what"] for e in d.tabs["t1"].journal if e["do"] == "Input.dispatchKeyEvent"]
+    assert keys == ["keyDown (char)", "keyDown (char)"]
+
+
 def test_a_script_in_a_named_tab_reaches_the_journal():
     """`paddock @docs` sends the tab's name, not its handle: its actions still belong to that tab's journal."""
     d = _daemon()
     _run(d, meta("new_tab", name="docs"), req("docs", "Input.dispatchMouseEvent", type="mousePressed", x=5, y=6))
     assert [e["do"] for e in d.tabs["t1"].journal] == ["new_tab", "Input.dispatchMouseEvent"]
+
+
+def test_a_scroll_is_one_journal_line_however_many_notches():
+    d = _daemon()
+    wheel = req("t1", "Input.dispatchMouseEvent", type="mouseWheel", x=5, y=6, deltaY=100)
+    _run(d, meta("new_tab"), wheel, wheel, wheel, req("t1", "Input.insertText", text="x"), wheel)
+    assert [e["what"].split(" ")[0] for e in d.tabs["t1"].journal][1:] == ["mouseWheel", "1", "mouseWheel"]

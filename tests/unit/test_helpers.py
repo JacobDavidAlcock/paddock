@@ -9,6 +9,12 @@ from PIL import Image
 from paddock import helpers
 
 
+@pytest.fixture(autouse=True)
+def _fast_pace(monkeypatch):
+    """These tests fake only cdp(): the pace lookup would ask a daemon. Human pace has its own tests (test_pace.py)."""
+    monkeypatch.setattr(helpers, "_human", lambda: (False, None))
+
+
 def _run(fake_png, width, height, **kwargs):
     fake = lambda method, **_: {"data": fake_png(width, height)}
     with patch("paddock.helpers.cdp", side_effect=fake), tempfile.TemporaryDirectory() as d:

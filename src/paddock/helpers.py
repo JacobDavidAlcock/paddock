@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 from . import _ipc as ipc
 from . import paths
+from . import pace as _pacing
 from .naming import cli_name as _cli_name
 
 
@@ -270,14 +271,23 @@ def click_at_xy(x, y, button="left", clicks=1):
         except Exception as e:
             print(f"[debug_click] overlay failed: {e}")
         _debug_click_counter += 1
+    human, cursor = _human()
+    if human:
+        time.sleep(_pacing.react())
+        _move(x, y, cursor, 20, _viewport())
+        _press(x, y, button, clicks)
+        return
     cdp("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button=button, clickCount=clicks)
     cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button=button, clickCount=clicks)
 
 def type_text(text, keys=False):
     """Type into the focused element. Default: one insertText (fast; frameworks see real input events).
-    keys=True: a real keydown/keypress/keyup per character, for pages that listen to keystrokes."""
+    keys=True: a real keydown/keypress/keyup per character, for pages that listen to keystrokes.
+    At human pace (pace()), always key by key at a person's speed."""
     with _Step() as top:
-        if not keys:
+        if _human()[0]:
+            _type_keys(text)
+        elif not keys:
             cdp("Input.insertText", text=text)
         else:
             for ch in text:
@@ -313,27 +323,42 @@ def fill_input(selector, text, clear_first=True, timeout=0.0):
     )
     if not focused:
         raise RuntimeError(f"fill_input: element not found: {selector!r}")
+    human = _human()[0]
     if clear_first:
-        # Dispatch select-all directly — NOT via press_key, which always emits a
-        # `char` event for single-char keys. With Ctrl/Cmd held, that `char`
-        # makes Chrome treat the input as a printable "a" instead of firing the
-        # select-all shortcut, leaving the field uncleared.
-        mods = _select_all_modifier()
-        select_all = {"key": "a", "code": "KeyA", "modifiers": mods,
-                      "windowsVirtualKeyCode": 65, "nativeVirtualKeyCode": 65,
-                      "commands": ["SelectAll"]}
-        cdp("Input.dispatchKeyEvent", type="rawKeyDown", **select_all)
-        cdp("Input.dispatchKeyEvent", type="keyUp",
-            **{k: v for k, v in select_all.items() if k != "commands"})
-        press_key("Backspace")
-    for ch in text:
-        press_key(ch)
+        _clear(human)
+    if human:
+        _type_keys(text)
+    else:
+        for ch in text:
+            press_key(ch)
     js(
         f"(()=>{{const e=document.querySelector({json.dumps(selector)});"
         f"if(!e)return;"
         f"e.dispatchEvent(new Event('input',{{bubbles:true}}));"
         f"e.dispatchEvent(new Event('change',{{bubbles:true}}));}})();"
     )
+
+def _clear(human=False):
+    """Select all in the focused field, then Backspace. Select-all is dispatched directly, NOT via press_key, which
+    always emits a `char` event for single-char keys: with Ctrl/Cmd held, that `char` makes Chrome treat the input
+    as a printable "a" instead of firing the select-all shortcut, leaving the field uncleared."""
+    mods = _select_all_modifier()
+    select_all = {"key": "a", "code": "KeyA", "modifiers": mods,
+                  "windowsVirtualKeyCode": 65, "nativeVirtualKeyCode": 65,
+                  "commands": ["SelectAll"]}
+    if human:
+        _modifier_keys(mods, down=True)
+    cdp("Input.dispatchKeyEvent", type="rawKeyDown", **select_all)
+    if human:
+        time.sleep(_pacing.key_hold())
+    cdp("Input.dispatchKeyEvent", type="keyUp",
+        **{k: v for k, v in select_all.items() if k != "commands"})
+    if human:
+        _modifier_keys(mods, down=False)
+        time.sleep(_pacing.key_gap("a"))
+        _press_key("Backspace", hold=_pacing.key_hold())
+    else:
+        press_key("Backspace")
 
 _KEYS = {  # key → (windowsVirtualKeyCode, code, text)
     "Enter": (13, "Enter", "\r"), "Tab": (9, "Tab", "\t"), "Backspace": (8, "Backspace", ""),
@@ -384,13 +409,19 @@ def _printable_key(char):
 def press_key(key, modifiers=0):
     """Press a key: "Enter", "Tab", "ArrowDown", "a". Modifiers bitfield: 1=Alt, 2=Ctrl, 4=Meta(Cmd), 8=Shift."""
     with _Step() as top:
-        _press_key(key, modifiers)
+        if _human()[0]:  # a beat first, then the modifiers go down before the key and up after it, as a hand does
+            time.sleep(_pacing.react() / 2)
+            _modifier_keys(modifiers, down=True)
+            _press_key(key, modifiers, hold=_pacing.key_hold())
+            _modifier_keys(modifiers, down=False)
+        else:
+            _press_key(key, modifiers)
         if top:
             _record({"do": "press", "key": key, **({"modifiers": modifiers} if modifiers else {})})
 
 
-def _press_key(key, modifiers=0):
-    """Modifiers bitfield: 1=Alt, 2=Ctrl, 4=Meta(Cmd), 8=Shift.
+def _press_key(key, modifiers=0, hold=0.0):
+    """Modifiers bitfield: 1=Alt, 2=Ctrl, 4=Meta(Cmd), 8=Shift. hold: seconds between key down and up.
 
     Named keys (Enter, Tab, Arrow*, Backspace, ...) and printable characters alike
     carry the physical `code` and virtual key code a real US keyboard sends, so
@@ -418,10 +449,132 @@ def _press_key(key, modifiers=0):
     cdp("Input.dispatchKeyEvent", type="keyDown", **base, **({} if printable_char or not text else {"text": text}))
     if printable_char:
         cdp("Input.dispatchKeyEvent", type="char", text=text, **{k: v for k, v in base.items() if k != "text"})
+    if hold:
+        time.sleep(hold)
     cdp("Input.dispatchKeyEvent", type="keyUp", **base)
 
 def scroll(x, y, dy=-300, dx=0):
-    cdp("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=dx, deltaY=dy)
+    human, cursor = _human()
+    if not human:
+        cdp("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=dx, deltaY=dy)
+        return
+    _move(x, y, cursor, 40, _viewport())
+    _wheel(x, y, dy, dx)
+
+
+# --- pace: how fast input arrives. "human" (pace.py): the mouse travels, keys are typed one by one ---
+_MODIFIER_KEYS = ((1, "Alt", "AltLeft", 18), (2, "Control", "ControlLeft", 17), (4, "Meta", "MetaLeft", 91),
+                  (8, "Shift", "ShiftLeft", 16))
+_BUTTONS = {"left": 1, "right": 2, "middle": 4}
+
+
+def _human():
+    """(human, cursor): whether this script's tab acts at human pace (its own pace, else PD_PACE), and where its
+    pointer last was."""
+    try:
+        r = _send({"meta": "pace"})
+    except RuntimeError:
+        r = {}
+    return (r.get("pace") or os.environ.get("PD_PACE", "")).strip().lower() == "human", r.get("cursor")
+
+
+def pace(mode=..., tab=None):
+    """How this tab's input arrives. "human": each action waits a moment, the mouse travels to its target and rests
+    before clicking, keys are typed one at a time at a person's speed, scrolling goes by wheel notches. For when the
+    person asks you to go slow, be careful or act like a person, or a site rejects fast input. "fast": at once.
+    None: back to PD_PACE (default fast). No mode: returns the current pace."""
+    req = {"meta": "pace", "target": _tab_handle(tab)}
+    if mode is not ...:
+        req["pace"] = mode
+    return _send(req).get("pace") or os.environ.get("PD_PACE") or "fast"
+
+
+def _viewport():
+    return tuple(_runtime_evaluate("[innerWidth, innerHeight]") or (1280, 800))
+
+
+def _move(x, y, cursor, size, bounds):
+    """Human pace: the pointer travels from `cursor` (where it last was) to (x, y)."""
+    for px, py, wait_s in _pacing.path(cursor or _pacing.start(bounds), (x, y), size, bounds):
+        time.sleep(wait_s)
+        cdp("Input.dispatchMouseEvent", type="mouseMoved", x=px, y=py)
+
+
+def _press(x, y, button="left", clicks=1, session_id=None):
+    """Human pace: rest on the target, then each click a press held a moment and a release."""
+    time.sleep(_pacing.hover())
+    for n in range(1, clicks + 1):
+        if n > 1:
+            time.sleep(_pacing.RNG.uniform(0.07, 0.14))  # the gap inside a double click
+        cdp("Input.dispatchMouseEvent", session_id=session_id, type="mousePressed", x=x, y=y, button=button,
+            buttons=_BUTTONS.get(button, 0), clickCount=n)
+        time.sleep(_pacing.hold())
+        cdp("Input.dispatchMouseEvent", session_id=session_id, type="mouseReleased", x=x, y=y, button=button,
+            buttons=0, clickCount=n)
+
+
+def _wheel(x, y, dy, dx=0):
+    for delta, wait_s in _pacing.wheel(dy):
+        time.sleep(wait_s)
+        cdp("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=0, deltaY=delta)
+    for delta, wait_s in _pacing.wheel(dx):
+        time.sleep(wait_s)
+        cdp("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=delta, deltaY=0)
+
+
+def _wheel_to(ref, cursor):
+    """Human pace: wheel `ref` into view where the pointer is, as a person scrolls. Leaves it if the wheel does not
+    move it (another scroller is under the pointer, or a frame): _point then scrolls it there at once.
+    Returns where the pointer is now."""
+    if ":" in ref:
+        return cursor
+    for _ in range(8):
+        b = _ref(ref, "where")[0]
+        top, height, vh = b["box"][1], b["box"][3], b["vh"]
+        if b["frame"] or 0.1 * vh <= top + height / 2 <= 0.9 * vh:
+            return cursor
+        x, y = cursor or _pacing.start((b["vw"], vh))
+        cursor = (x, y)
+        _wheel(x, y, top + height / 2 - vh * _pacing.RNG.uniform(0.35, 0.6))
+        time.sleep(0.3)  # smooth scrolling settles
+        if abs(_ref(ref, "where")[0]["box"][1] - top) < 1:
+            return cursor
+    return cursor
+
+
+def _modifier_keys(modifiers, down):
+    """Human pace: each modifier in `modifiers` as its own key, pressed (down) or released, in a hand's order."""
+    held = modifiers if not down else 0
+    for bit, key, code, vk in (_MODIFIER_KEYS if down else _MODIFIER_KEYS[::-1]):
+        if modifiers & bit:
+            held = held | bit if down else held & ~bit
+            cdp("Input.dispatchKeyEvent", type="keyDown" if down else "keyUp", key=key, code=code, modifiers=held,
+                windowsVirtualKeyCode=vk, nativeVirtualKeyCode=vk)
+            time.sleep(_pacing.RNG.uniform(0.03, 0.08))
+
+
+def _type_keys(text):
+    """Human pace: `text` into the focused element, every character a real key, held and spaced as a person types.
+    Shift goes down for capitals and symbols. Never typos: what is typed is exactly `text`."""
+    prev = None
+    for ch in text.replace("\r\n", "\n"):
+        time.sleep(_pacing.key_gap(prev))
+        key = {"\n": "Enter", "\r": "Enter", "\t": "Tab"}.get(ch, ch)
+        shift = len(key) == 1 and (_printable_key(key) or (None, None, False))[2]
+        if shift:
+            _modifier_keys(8, down=True)
+        _press_key(key, 8 if shift else 0, hold=_pacing.key_hold())
+        if shift:
+            _modifier_keys(8, down=False)
+        prev = ch
+
+
+def _type_into(ref, text):
+    """Human pace: click into field `ref`, clear what is there with select-all and Backspace, type `text`."""
+    _click(ref, "left", 1, False, 5.0)
+    if _ref(ref, "value")[0]["value"]:
+        _clear(human=True)
+    _type_keys(text)
 
 
 # --- visual ---
@@ -609,7 +762,11 @@ if (action === "focus") {
   return {tag: e.tagName};
 }
 if (action === "value") return {value: e.isContentEditable ? e.innerText : e.value};
-e.scrollIntoView({block: "center", inline: "center", behavior: "instant"});
+const r0 = e.getBoundingClientRect(), cx = r0.left + r0.width / 2, cy = r0.top + r0.height / 2;
+if (action === "where") return {box: [r0.left, r0.top, r0.width, r0.height], vw: innerWidth, vh: innerHeight, frame: e.ownerDocument !== document};
+// text "stay" (human pace): the wheel already brought it into view, so the page must not jump; only if it missed
+if (text !== "stay" || e.ownerDocument !== document || cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight)
+  e.scrollIntoView({block: "center", inline: "center", behavior: "instant"});
 // Same-site iframes: add each frame element's offset, so the point is in the top page's viewport.
 let ox = 0, oy = 0;
 for (let v = e.ownerDocument.defaultView; v && v !== window; v = v.parent) {
@@ -641,7 +798,8 @@ const destroy = /\b(delete|remove|close account|cancel (subscription|membership|
 const risk = pay.test(words) || (submits && card) ? "payment" : destroy.test(words) ? "destructive" : submits ? "submit" : null;
 const r = e.getBoundingClientRect();
 return {x: best.x + ox, y: best.y + oy, covered, risk, name: words.slice(0, 80), disabled: !!(e.disabled || e.getAttribute("aria-disabled") === "true"),
-        box: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)], host: location.host};
+        box: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)], host: location.host,
+        vw: innerWidth, vh: innerHeight};
 })"""
 
 # Resolves when the DOM has been quiet for 350 ms (at most 2.5 s): the page has reacted to the action.
@@ -720,16 +878,16 @@ def _reattach(ref):
     return hits[nth] if len(hits) == before and hits[nth] != ref else None
 
 
-def _point(ref, timeout):
+def _point(ref, timeout, stay=False):
     """Wait until `ref` is actionable (visible, enabled, not moving, not covered), up to `timeout` s.
     Returns where to click in the tab's viewport; one that stays covered is returned with `covered` set."""
     deadline, last, r = time.monotonic() + timeout, None, None
     while True:
-        r, f = _ref(ref, "point")
+        r, f = _ref(ref, "point", "stay" if stay else None)
         if f:  # a cross-site iframe: its own session takes the mouse events, in its own coordinates
             owner = cdp("DOM.getFrameOwner", frameId=f["target"])
             cdp("DOM.scrollIntoViewIfNeeded", backendNodeId=owner["backendNodeId"])
-            r["session"] = f["session"]
+            r["session"], r["owner"] = f["session"], owner["backendNodeId"]
         steady = last is not None and last == r["box"]
         if steady and not r["disabled"] and not r["covered"]:
             return r
@@ -786,10 +944,14 @@ def click(ref, button="left", clicks=1, observe=True, timeout=5.0):
 
 
 def _click(ref, button, clicks, observe, timeout):
-    r = _point(ref, timeout)
+    human, cursor = _human()
+    if human:
+        time.sleep(_pacing.react())
+        cursor = _wheel_to(ref, cursor)
+    r = _point(ref, timeout, stay=human)
     approved = _approve(r, ref)
     if approved:  # the person took time to answer: the page may have moved, so measure again
-        again = _point(ref, timeout)
+        again = _point(ref, timeout, stay=human)
         if (again["name"], again["risk"]) != (r["name"], r["risk"]):
             raise RuntimeError(f"changed-after-approval: {ref} is now {again['name']!r}, not the {r['name']!r} the person "
                                "approved. Nothing was clicked. snapshot() and ask again.")
@@ -797,7 +959,9 @@ def _click(ref, button, clicks, observe, timeout):
     # In the result, not only on stderr: the agent saw "waiting for the person" and must not have to guess.
     note = f"(the person approved clicking {r['name']!r})\n" if approved else ""
     note += f"(click {ref}: covered by {r['covered']}; the click may have hit that instead)\n" if r.get("covered") else ""
-    if r.get("session"):
+    if human:
+        _human_click(r, cursor, button, clicks)
+    elif r.get("session"):
         for kind in ("mousePressed", "mouseReleased"):
             cdp("Input.dispatchMouseEvent", session_id=r["session"], type=kind, x=r["x"], y=r["y"], button=button,
                 clickCount=clicks)
@@ -810,18 +974,34 @@ def _click(ref, button, clicks, observe, timeout):
     return note + globals()["observe"]()
 
 
+def _human_click(r, cursor, button, clicks):
+    """Human pace: travel to a point near the middle of `r` (from _point), rest on it, click. In a cross-site
+    iframe the pointer travels over the page to the frame, and the click goes to the frame's own session."""
+    x, y = _pacing.target(r["x"], r["y"], r["box"])
+    ox = oy = 0
+    if r.get("owner"):
+        quad = cdp("DOM.getBoxModel", backendNodeId=r["owner"])["model"]["content"]
+        ox, oy = quad[0], quad[1]
+    _move(x + ox, y + oy, cursor, max(1, min(r["box"][2], r["box"][3])), None if r.get("owner") else (r["vw"], r["vh"]))
+    _press(x, y, button, clicks, r.get("session"))
+
+
 def fill(ref, text):
     """Replace the value of input/textarea/contenteditable `ref` with `text` (select all + one insertText,
-    which frameworks see as real input). Returns the value the page kept."""
+    which frameworks see as real input; at human pace, a click in and every key typed). Returns the value the page
+    kept."""
     with _Step() as top:
         target = _describe(ref) if top else None
-        if ":" in ref:  # a cross-site iframe: a real click gives its frame the focus keystrokes go to
-            click(ref, observe=False)
-        _ref(ref, "focus")
-        if text:
-            cdp("Input.insertText", text=text)
+        if _human()[0]:
+            _type_into(ref, text)
         else:
-            press_key("Delete")
+            if ":" in ref:  # a cross-site iframe: a real click gives its frame the focus keystrokes go to
+                click(ref, observe=False)
+            _ref(ref, "focus")
+            if text:
+                cdp("Input.insertText", text=text)
+            else:
+                press_key("Delete")
         kept = _ref(ref, "value")[0]["value"]
         if top and target:
             _record({"do": "fill", "target": target, "text": text})
@@ -832,6 +1012,15 @@ def select(ref, option):
     """Choose `option` (its visible text or value) in <select> `ref`. Returns the chosen option's text."""
     with _Step() as top:
         target = _describe(ref) if top else None
+        human, cursor = _human()
+        if human:  # the pointer goes to it and rests there; the choice itself stays a direct one (no native popup)
+            time.sleep(_pacing.react())
+            cursor = _wheel_to(ref, cursor)
+            r = _point(ref, 5.0, stay=True)
+            if not r.get("session"):
+                x, y = _pacing.target(r["x"], r["y"], r["box"])
+                _move(x, y, cursor, max(1, min(r["box"][2], r["box"][3])), (r["vw"], r["vh"]))
+            time.sleep(_pacing.hover() * 3)
         chosen = _ref(ref, "select", option)[0]["value"]
         if top and target:
             _record({"do": "select", "target": target, "option": chosen})
@@ -1046,6 +1235,9 @@ def _fill_value(ref, value, name=None):
     if name:
         fid = ref.rpartition(":")[0]
         logins.check_site(name, _frame(fid)["url"] if fid else _page_url())
+    if _human()[0]:
+        _type_into(ref, value)  # the journal shows keys as (char), never which
+        return
     if ":" in ref:  # a cross-site iframe: a real click gives its frame the focus keystrokes go to
         click(ref, observe=False)
     _ref(ref, "focus")
@@ -1315,13 +1507,14 @@ def use_tab(tab, activate=False):
 
 switch_tab = use_tab  # browser-harness name
 
-def new_tab(url="about:blank", context=None, task=None, name=None):
+def new_tab(url="about:blank", context=None, task=None, name=None, pace=None):
     """Open a background tab and make it this script's tab. Returns its handle ("t3"):
     later calls continue in it with use_tab("t3") or `paddock t3 <<'PY'`.
     context="fresh": a tab with none of the person's logins (gone when it closes); context="name": a
     separate profile reused by name, e.g. a second account. task: tag for release_tabs(task=...).
     name="checkout": a name you can come back to (use_tab("checkout"), `paddock @checkout`); if a tab of that
-    name is open, it is reused instead of opening another."""
+    name is open, it is reused instead of opening another. pace="human": the tab acts at a person's speed (see
+    pace()); PD_PACE=human makes that every new tab's default."""
     # Always create blank, then goto: passing url to createTarget races with
     # attach, so the brief about:blank is "complete" by the time the caller
     # polls and wait_for_load() returns before navigation actually starts.
@@ -1335,6 +1528,8 @@ def new_tab(url="about:blank", context=None, task=None, name=None):
     if name:
         req["name"] = name
         req["reuse"] = False
+    if pace or os.environ.get("PD_PACE"):
+        req["pace"] = (pace or os.environ["PD_PACE"]).strip().lower()
     r = _send(req)
     h = r["tab"]
     if r.get("existing"):

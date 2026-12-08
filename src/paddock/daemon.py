@@ -8,6 +8,7 @@ from pathlib import Path
 from . import _ipc as ipc
 from ._ipc import _cdp_keys, _safe_connection_label
 from . import paths
+from .pace import PACES
 from cdp_use.client import CDPClient
 
 
@@ -211,7 +212,7 @@ def _summary(req, resp):
         return f"{p.get('type', '')} {p.get('x', 0):.0f},{p.get('y', 0):.0f}"
     if m == "Input.dispatchKeyEvent":
         key = p.get("key", "")
-        return f"{p.get('type', '')} {'(char)' if len(key) == 1 else key}"
+        return f"{p.get('type', '')} {'(char)' if len(key) == 1 or key == 'Shift' else key}"
     if m == "Runtime.evaluate":
         expr = p.get("expression", "")
         if expr.startswith("((limit, diff"):
@@ -224,7 +225,8 @@ def _summary(req, resp):
         return _clip(json.dumps(p)[:200], 80)
     meta = req.get("meta")
     keys = {"new_tab": ("context", "task"), "use_tab": ("use",), "release_tabs": ("tabs", "task"), "mark_tab": ("mark",),
-            "close_tab": ("target",), "ask": ("kind", "message"), "answer": ("answer",), "name_session": ("name",)}
+            "close_tab": ("target",), "ask": ("kind", "message"), "answer": ("answer",), "name_session": ("name",),
+            "pace": ("pace",)}
     return _clip(" ".join(f"{k}={req[k]}" for k in keys.get(meta, ()) if req.get(k)))
 
 
@@ -528,6 +530,8 @@ class Tab:
     next_frame: int = 1
     child_worlds: dict = field(default_factory=dict)  # child session -> its isolated world
     name: str | None = None  # new_tab(name="checkout"): a handle an agent can remember, `paddock @checkout`
+    pace: str | None = None  # "human" | "fast" (pace()); None: the agent's PD_PACE decides
+    cursor: list | None = None  # where the agent's last mouse event put the pointer: a human-pace move starts there
     trail: list = field(default_factory=list)  # the agent's steps as stable descriptions, for `paddock save`
     requests: dict = field(default_factory=dict)  # requestId -> request record, the newest 500 (network_log())
     console: bool = False  # console_log(): Runtime is enabled on this tab only while an agent captures it
@@ -642,7 +646,7 @@ class Daemon:
         self._save()
 
     def _save(self):
-        keep = ("held", "created", "mark", "label", "task", "owner", "context", "context_id", "name")
+        keep = ("held", "created", "mark", "label", "task", "owner", "context", "context_id", "name", "pace")
         state = {"next": self.next_handle, "owners": self.owner_tab, "contexts": self.contexts,
                  "tabs": {h: {"target": t.target, **{k: getattr(t, k) for k in keep}}
                           for h, t in self.tabs.items() if not t.gone and (t.held or t.mark)}}
@@ -663,7 +667,8 @@ class Daemon:
                     self.tabs[h] = Tab(h, saved["target"], held=bool(saved.get("held")), created=bool(saved.get("created")),
                                        mark=saved.get("mark") if saved.get("mark") in MARKS else None, label=saved.get("label"),
                                        task=saved.get("task"), owner=saved.get("owner"), context=saved.get("context"),
-                                       context_id=saved.get("context_id"), name=saved.get("name"))
+                                       context_id=saved.get("context_id"), name=saved.get("name"),
+                                       pace=saved.get("pace") if saved.get("pace") in PACES else None)
                     self.by_target[saved["target"]] = h
             self.owner_tab = {o: h for o, h in (state.get("owners") or {}).items() if h in self.tabs}
             self.contexts = {str(k): str(v) for k, v in (state.get("contexts") or {}).items()}
@@ -1062,10 +1067,10 @@ class Daemon:
 
     def _journal(self, req, resp, ms):
         kind = req.get("method") or req.get("meta")
-        if not kind or kind in QUIET or req.get("person") or kind in ("Input.dispatchMouseEvent",) and \
+        if not kind or kind in QUIET or kind == "pace" and "pace" not in req or req.get("person") or kind in ("Input.dispatchMouseEvent",) and \
                 (req.get("params") or {}).get("type") in ("mouseReleased", "mouseMoved"):
             return
-        if kind == "Input.dispatchKeyEvent" and (req.get("params") or {}).get("type") == "keyUp":
+        if kind == "Input.dispatchKeyEvent" and (req.get("params") or {}).get("type") in ("keyUp", "char"):
             return
         h = (resp.get("tab") if isinstance(resp, dict) else None) or req.get("tab") or (
             self.owner_tab.get(req.get("owner")) if req.get("owner_explicit") else None)
@@ -1074,6 +1079,8 @@ class Daemon:
             return
         err = resp.get("error") if isinstance(resp, dict) else None
         entry = {"at": round(time.time(), 3), "tab": t.handle, "do": kind, "what": _summary(req, resp), "ms": round(ms)}
+        if not err and entry["what"].startswith("mouseWheel") and t.journal and t.journal[-1]["what"].startswith("mouseWheel"):
+            return  # one scroll is one line, however many notches it took
         if err:
             entry["error"] = _clip(err, 200)
         t.journal.append(entry)
@@ -1177,7 +1184,7 @@ class Daemon:
             view["mark"] = t.mark
         if t.label:
             view["label"] = t.label
-        for k in ("task", "context"):
+        for k in ("task", "context", "pace"):
             if getattr(t, k):
                 view[k] = getattr(t, k)
         if t.paused:
@@ -1192,11 +1199,16 @@ class Daemon:
 
     async def _meta(self, meta, req):
         if meta == "new_tab":
-            name = req.get("name")
+            name, pace = req.get("name"), req.get("pace")
+            if pace not in (None, *PACES):
+                return {"error": f"bad-pace: {pace!r}: use one of {', '.join(PACES)}"}
             if name is not None and not re.fullmatch(r"[A-Za-z][\w-]{0,31}", str(name)) or re.fullmatch(r"t\d+", str(name or "")):
                 return {"error": f"bad-name: {name!r}: use letters, digits, - and _, starting with a letter (not t<number>)"}
             if name and (named := self._named(name)):  # get-or-create: an agent that lost its handle finds its tab again
                 self._resolve({"tab": named.handle})
+                if pace:
+                    named.pace = pace
+                    self._save()
                 await self._session(named)
                 return {"tab": named.handle, "target_id": named.target, "existing": True}
             cur = self.tabs.get(req.get("tab") or "")
@@ -1214,6 +1226,9 @@ class Daemon:
                 self.info.setdefault(tid, {"targetId": tid, "type": "page", "url": "about:blank", "title": ""})
                 t = self._register(tid, held=True, created=True, label=req.get("label"), task=req.get("task"),
                                    owner=req.get("owner"), context=ctx, context_id=ctx_id, name=name or None)
+            if pace:
+                t.pace = pace
+                self._save()
             await self._session(t)
             if req.get("owner_explicit"):
                 self.owner_tab[req.get("owner")] = t.handle
@@ -1275,6 +1290,14 @@ class Daemon:
             t.mark = mark
             self._save()
             return {"tab": t.handle, "mark": mark}
+        if meta == "pace":  # with "pace": set this tab's (None: back to the agent's PD_PACE); always: it and the cursor
+            t = self._resolve({**req, "tab": req.get("target") or req.get("tab")}, hold=False)
+            if "pace" in req:
+                if req["pace"] not in (None, *PACES):
+                    return {"error": f"bad-pace: {req['pace']!r}: use one of {', '.join(PACES)}, or None"}
+                t.pace = req["pace"]
+                self._save()
+            return {"tab": t.handle, "pace": t.pace, "cursor": t.cursor}
         if meta == "name_session":
             label = re.sub(r"\s+", "-", str(req.get("name") or "").strip())[:16] or None
             if req.get("tab") or req.get("owner_explicit"):
@@ -1520,6 +1543,8 @@ class Daemon:
         if method.startswith(BROWSER_DOMAINS):  # about the browser, not a page: needs no tab
             return {"result": await self.cdp.send_raw(method, params)}
         t = self._resolve(req)
+        if method == "Input.dispatchMouseEvent" and "x" in params:
+            t.cursor = [params["x"], params.get("y", 0)]
         isolated = req.get("world") == "isolated" and method == "Runtime.evaluate"
         retries = TRANSIENT_RETRIES if (req.get("retry") or method in IDEMPOTENT) else 0
         attempt, reattached, fresh_world = 0, False, False

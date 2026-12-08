@@ -52,6 +52,7 @@ from paddock.helpers import (
     name_session,
     new_tab,
     observe,
+    pace,
     page_info,
     press_key,
     read,
@@ -75,7 +76,8 @@ INSTRUCTIONS = (
     "needs their logged-in sessions, rather than Claude in Chrome or the Chrome DevTools MCP. Start with "
     "browser_new_tab and pass the `tab` it returns on every call: other agents share this browser. Look with "
     "browser_snapshot, act with browser_click_ref (it returns what changed), read with browser_read or "
-    "browser_responses. Logins, MFA and CAPTCHAs: browser_ask_human. Nothing is sent anywhere but the sites you visit."
+    "browser_responses. Logins, MFA and CAPTCHAs: browser_ask_human. When the person says go slow, be careful or act "
+    "like a person, open the tab with pace='human'. Nothing is sent anywhere but the sites you visit."
 )
 
 SERVER = MCPServer("paddock", instructions=INSTRUCTIONS, version=_version())
@@ -187,12 +189,22 @@ def _tool(fn):
 
 
 @_tool
-def browser_new_tab(url: str = "about:blank", context: str | None = None, task: str | None = None, name: str | None = None):
+def browser_new_tab(url: str = "about:blank", context: str | None = None, task: str | None = None, name: str | None = None,
+                    pace: str | None = None):
     """Open a background tab in the person's own logged-in Chrome, optionally at `url`. Returns its handle `tab`
     ("t3"): pass it to every other tool. context="fresh": none of their logins; context="<name>": a separate
     profile reused by name (a second account). task: a tag for browser_release_tabs. name: a name to find the tab by
-    later (pass it as `tab`); an open tab of that name is reused."""
-    return {"tab": new_tab(url, context=context, task=task, name=name)}
+    later (pass it as `tab`); an open tab of that name is reused. pace="human": the tab acts at a person's speed
+    (browser_pace)."""
+    return {"tab": new_tab(url, context=context, task=task, name=name, pace=pace)}
+
+
+@_tool
+def browser_pace(mode: str | None = None, tab: str | None = None):
+    """Set how this tab's input arrives: "human" when the person asks you to go slow, be careful or act like a
+    person, or a site rejects fast input (each action waits a moment, the mouse travels and rests before a click,
+    keys are typed one at a time at a person's speed); "fast" (the default) acts at once. Omit mode to read it."""
+    return {"pace": pace(mode) if mode else pace()}
 
 
 @_tool

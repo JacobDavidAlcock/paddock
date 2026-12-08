@@ -37,6 +37,7 @@ PY
 - After a multi-step task worth repeating: `paddock save t3 NAME`. A replay that stops (`workflow-step-failed`) leaves the tab to you: finish, then save again.
 - `new_tab(url, context="fresh")`: none of their logins; `context="b"`: a second account. `task="x"` tags tabs for `release_tabs(task="x")`.
 - Payment clicks wait for the person's approval; `denied-by-person`: stop. `name_session("checkout")` labels your tab; `mark_tab("t3", "deliverable")` keeps it open for them; done: `release_tabs("t3")`.
+- The person says go slow, be careful or act like a person, or a site rejects fast input: `new_tab(url, pace="human")` (or `pace("human")` on your tab). Each action waits a moment, the mouse travels, keys are typed one by one: about 1 s a click, 6 keys a second, so keep each script short.
 - `list_tabs()`: tabs without `held` are the person's: `use_tab("t5")` only when the task needs one.
 - Errors start with a code and say what to do: `no-tab`, `tab-paused` (they took over: wait), `blocked-domain`, `wrong-site`, `read-only`, `ref-stale`. Mechanics: `paddock guide`.
 
