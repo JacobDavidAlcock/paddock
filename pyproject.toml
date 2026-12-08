@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "paddock-browser"
-version = "0.1.1"
+version = "0.2.0"
 description = "Private, multi-agent browser control for coding agents: drive your real Chrome over CDP with no telemetry and no page footprint."
 readme = "README.md"
 requires-python = ">=3.11"
