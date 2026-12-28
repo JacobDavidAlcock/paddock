@@ -7,6 +7,7 @@ import asyncio, base64, io, os, time
 
 from . import paths
 
+CALL_TIMEOUT = 5.0  # s for one CDP command: a call Chrome never answers must not keep the tab busy
 PICK_TIMEOUT = 30.0  # s without a click before the picker turns itself off
 KEEP = 100  # notes remembered
 SHOT_MARGIN = 16  # CSS px of the page shown around the element
@@ -75,13 +76,20 @@ def _preview(path):
 
 
 class Picker:
-    def __init__(self, send):
-        self.send = send  # send(method, params, session_id): one CDP command
+    def __init__(self, send, log=lambda message: None):
+        self.cdp, self.log = send, log  # send(method, params, session_id): one CDP command
         self.target = None  # the tab being picked in
         self.sessions = {}  # session -> (its target, the session of the frame around it or None)
         self.done = None  # future: ("picked", session, backendNodeId) or ("cancelled", why)
         self.tasks = set()
         self.notes = {}  # id -> note; "state" is draft (no text yet), sent, or taken by an agent
+
+    async def send(self, method, params, session):
+        try:
+            return await asyncio.wait_for(self.cdp(method, params, session), CALL_TIMEOUT)
+        except asyncio.TimeoutError:
+            self.log(f"annotate: Chrome did not answer {method}")
+            raise RuntimeError(f"annotate-failed: Chrome did not answer {method} in {CALL_TIMEOUT:g} s. Try again.") from None
 
     # --- the pick ---
 

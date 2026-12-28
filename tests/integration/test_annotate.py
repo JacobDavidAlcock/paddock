@@ -2,6 +2,7 @@
 import json
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -44,6 +45,8 @@ def _pick(run, tab, target, act):
     time.sleep(0.5)  # the frames in the page get theirs a moment later
     act()
     worker.join(40)
+    log = Path(run.env["PD_HOME"]) / "tmp" / f"pd-{run.env['PD_NAME']}.log"
+    print("\n".join(l for l in log.read_text(errors="replace").splitlines() if "annotate" in l))
     print(f"picker on after {on:.1f} s, done after {time.monotonic() - start:.1f} s: {str(out)[:200]}")
     return out
 

@@ -581,7 +581,7 @@ class Daemon:
         self.dashboard, self.dashboard_seen = None, 0.0  # `paddock watch`: its address, and when it was last on screen
         self.popup_lock = asyncio.Lock()  # one pop-up at a time, however many agents ask
         self.popups = set()  # ids of the questions that have, or wait for, a pop-up
-        self.picker = Picker(lambda method, params, session: self.cdp.send_raw(method, params, session_id=session))
+        self.picker = Picker(lambda method, params, session: self.cdp.send_raw(method, params, session_id=session), log)
         self.journal_dir = None  # set by start(): where the daily journal files go
 
     # --- tab registry ---

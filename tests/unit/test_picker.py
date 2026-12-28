@@ -70,6 +70,32 @@ def test_the_picker_turns_itself_off(monkeypatch, event, why):
     asyncio.run(go())
 
 
+def test_a_call_chrome_never_answers_does_not_keep_the_tab_busy(monkeypatch):
+    monkeypatch.setattr(picker, "CALL_TIMEOUT", 0.05)
+
+    async def go():
+        d = _daemon(PAGE)
+        answer = d.cdp.send_raw
+
+        async def stuck(method, params=None, session_id=None):
+            if method == "Page.captureScreenshot":
+                await asyncio.Event().wait()
+            if method == "Page.getFrameTree":
+                return {"frameTree": {"frame": {"id": "p"}}}
+            if method == "DOM.describeNode":
+                return {"node": {"localName": "button"}}
+            if method == "DOM.getBoxModel":
+                return {"model": {"border": [0, 0, 9, 0, 9, 9, 0, 9]}}
+            return await answer(method, params, session_id)
+
+        d.cdp.send_raw = stuck
+        task, session = await _picking(d)
+        d._record_event("Overlay.inspectNodeRequested", {"backendNodeId": 7}, session)
+        note = (await asyncio.wait_for(task, 5))["note"]
+        assert note["element"]["tag"] == "button" and "screenshot" not in note and d.picker.target is None
+    asyncio.run(go())
+
+
 def test_a_note_is_handed_out_once_and_only_when_written():
     d = _daemon()
     _draft(d)
