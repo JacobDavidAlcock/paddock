@@ -65,6 +65,8 @@ paddock watch
 - **Point at things.** With the extension, press `Alt+A` (`Option+A` on a Mac), click an element and type a note. Your
   agent gets the note, the element and a screenshot of it. `paddock guide annotate`.
 
+![Press Alt+A and click a shop's Add to basket button, type a note about it, and your agent gets the note, the element and a screenshot](https://raw.githubusercontent.com/JacobDavidAlcock/paddock/main/docs/annotate.png)
+
 The dashboard runs on 127.0.0.1 behind a random token. From a terminal: `paddock log -f`,
 `paddock answer t3 done`, `paddock pause t3`.
 

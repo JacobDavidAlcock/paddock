@@ -34,9 +34,11 @@ def _person(run, tab, **req):
     return run.json(f"{PERSON}print(json.dumps(_send({{**{req!r}, 'person': True, 'via': 'extension'}}, response_timeout=60)))", tab)
 
 
-def _pick(run, tab, target, act):
+def _pick(run, tab, target, act, before=None):
     """Start a pick, let `act` happen on the page, return the pick's result."""
     out = {}
+    if before:
+        run(before, tab)
     worker = threading.Thread(target=lambda: out.update(_person(run, tab, meta="annotate", target=target)))
     worker.start()
     start = time.monotonic()
@@ -136,3 +138,24 @@ def test_a_click_is_taken_even_when_nothing_was_hovered(page):
     run, tab, target = page
     got = _pick(run, tab, target, lambda: _mouse(run, tab, 60, 50, kinds=("mousePressed", "mouseReleased")))
     assert "note" in got and not BUTTON & set(run.json("import json; print(json.dumps(js('saw', world='page')))", tab))
+
+
+def _blue(path):
+    """Where the blue button is in a screenshot, as (left, top, right, bottom) shares of its size."""
+    img = Image.open(path).convert("RGB")
+    hits = [(x, y) for x in range(img.width) for y in range(img.height) if img.getpixel((x, y)) == (0, 0, 255)]
+    xs, ys = [x for x, _ in hits], [y for _, y in hits]
+    return [round(v, 2) for v in (min(xs) / img.width, min(ys) / img.height, (max(xs) + 1) / img.width, (max(ys) + 1) / img.height)]
+
+
+@pytest.mark.parametrize("before, y", [
+    ("cdp('Emulation.setDeviceMetricsOverride', width=700, height=400, deviceScaleFactor=2, mobile=False)", 50),
+    ("js('document.body.style.height = \"3000px\"; document.querySelector(\".buy\").style.top = \"840px\"; scrollTo(0, 800)')", 50)],
+    ids=["a viewport an agent set", "a scrolled page"])
+def test_the_screenshot_is_exactly_the_element(page, before, y):
+    run, tab, target = page
+    run("js('window.sizes = 0; addEventListener(\"resize\", () => sizes++)', world='page')", tab)
+    out = _pick(run, tab, target, lambda: _mouse(run, tab, 60, y), before=before)
+    seen = run.json("import json; print(json.dumps(js('sizes', world='page')))", tab)
+    assert _blue(out["note"]["screenshot"]) == pytest.approx([18 / 232, 18 / 92, 214 / 232, 74 / 92], abs=0.01)  # 16 px, and its border
+    assert seen <= ("Emulation" in before)  # the agent's own resize, none from the screenshot

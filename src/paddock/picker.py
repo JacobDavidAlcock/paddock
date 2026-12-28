@@ -54,8 +54,7 @@ const attrs = {}, css = getComputedStyle(e), styles = {};
 for (const a of [...e.attributes].filter(a => !["value", "style", "srcset"].includes(a.name)).slice(0, 12)) attrs[a.name] = clip(a.value, 120);
 for (const k of ["color", "background-color", "font-size", "font-family", "display", "position"]) styles[k] = clip(css.getPropertyValue(k), 80);
 const text = /^(input|textarea|select)$/.test(e.localName) ? "" : (e.innerText ?? e.textContent ?? "");
-return {tag: e.localName, selector: path(e), text: clip(text.replace(/\\s+/g, " ").trim(), 200), attributes: attrs, styles,
-        dpr: devicePixelRatio};
+return {tag: e.localName, selector: path(e), text: clip(text.replace(/\\s+/g, " ").trim(), 200), attributes: attrs, styles};
 }"""
 
 
@@ -70,19 +69,6 @@ def _frame_ids(tree):
     yield tree["frame"]["id"]
     for child in tree.get("childFrames") or []:
         yield from _frame_ids(child)
-
-
-def _crop(png, box, dpr, path):
-    """Save the part of a viewport screenshot around `box` (x, y, width, height in CSS px). False if it is off screen."""
-    from PIL import Image
-    img = Image.open(io.BytesIO(png))
-    x, y, w, h = box
-    edges = [round(v * dpr) for v in (x - SHOT_MARGIN, y - SHOT_MARGIN, x + w + SHOT_MARGIN, y + h + SHOT_MARGIN)]
-    left, top, right, bottom = max(0, edges[0]), max(0, edges[1]), min(img.width, edges[2]), min(img.height, edges[3])
-    if right <= left or bottom <= top:
-        return False
-    img.crop((left, top, right, bottom)).save(path)
-    return True
 
 
 def _preview(path):
@@ -152,7 +138,7 @@ class Picker:
             note = {"id": os.urandom(4).hex(), "at": time.time(), "note": "", "state": "draft", "tab": tab, "url": url,
                     "title": title, "element": element, "target": target}
             if shot:
-                note["screenshot"] = await asyncio.to_thread(self._save_shot, note["id"], *shot)
+                note["screenshot"] = await asyncio.to_thread(self._save_shot, note["id"], shot)
             self.notes[note["id"]] = note
             self._save()
             preview = await asyncio.to_thread(_preview, note["screenshot"]) if note.get("screenshot") else None
@@ -196,16 +182,19 @@ class Picker:
     async def _hover(self, session):
         """Tell the picker what the pointer already rests on. It takes a click only after it saw a move: without this, a
         click before the mouse moves would go to the page, and could buy something."""
-        frame, outer = self.sessions[session]
         try:
-            world = (await self.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": "pd"}, session))["executionContextId"]
-            r = await self.send("Runtime.evaluate", {"expression": HOVERED, "contextId": world, "returnByValue": True}, session)
-            point = r["result"].get("value")
+            point = await self._evaluate(HOVERED, session)
         except (RuntimeError, KeyError):
             point = None
-        if point or outer is None:  # nothing known under it: any point still makes the picker take the click
+        if point or self.sessions[session][1] is None:  # nothing known under it: any point still makes the picker take the click
             x, y = point or (1, 1)
             await self.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y}, session)
+
+    async def _evaluate(self, expression, session):
+        """In an isolated world of the session's top frame: the page cannot see it."""
+        world = (await self.send("Page.createIsolatedWorld", {"frameId": self.sessions[session][0], "worldName": "pd"}, session))["executionContextId"]
+        r = await self.send("Runtime.evaluate", {"expression": expression, "contextId": world, "returnByValue": True}, session)
+        return r["result"].get("value")
 
     async def _disarm(self):
         """Picker and highlight off. Overlay stays enabled: it swallows the release of the button that picked."""
@@ -232,7 +221,7 @@ class Picker:
     # --- what was picked ---
 
     async def _describe(self, session, node, main):
-        """The element's details, and (png, box, dpr) for its screenshot or None."""
+        """The element's details, and a PNG of it (bytes) or None."""
         element = {}
         for frame in _frame_ids((await self.send("Page.getFrameTree", {}, session))["frameTree"]):
             try:
@@ -247,7 +236,6 @@ class Picker:
         if not element:
             n = (await self.send("DOM.describeNode", {"backendNodeId": node}, session))["node"]
             element = {"tag": n.get("localName") or n.get("nodeName", "").lower()}
-        dpr = element.pop("dpr", 1)
         try:
             xs, ys = await self._quad(session, "border", backendNodeId=node)
             x, y, w, h = min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
@@ -257,21 +245,31 @@ class Picker:
                 fx, fy = await self._quad(session, "content", backendNodeId=owner["backendNodeId"])
                 x, y = x + min(fx), y + min(fy)
             element["box"] = [round(v) for v in (x, y, w, h)]
-            png = await self.send("Page.captureScreenshot", {"format": "png"}, main)
-        except (RuntimeError, KeyError):  # nothing to see (display: contents), or the frame went away
+            width, height, left, top = await self._evaluate("[innerWidth, innerHeight, scrollX, scrollY]", main)
+            x0, y0 = max(0, x - SHOT_MARGIN), max(0, y - SHOT_MARGIN)
+            x1, y1 = min(width, x + w + SHOT_MARGIN), min(height, y + h + SHOT_MARGIN)
+            if x1 - x0 < 1 or y1 - y0 < 1:
+                raise RuntimeError("the element is off screen")
+            # Chrome cuts it out: the size of a whole screenshot does not always match a viewport an agent has set.
+            png = await self.send("Page.captureScreenshot", {"format": "png", "clip": {
+                "x": x0 + left, "y": y0 + top, "width": x1 - x0, "height": y1 - y0, "scale": 1}}, main)
+        except (RuntimeError, KeyError, TypeError) as e:  # nothing to see (display: contents), or the frame went away
+            self.log(f"annotate: no screenshot: {e}")
             return element, None
-        return element, (base64.b64decode(png["data"]), (x, y, w, h), dpr)
+        return element, base64.b64decode(png["data"])
 
     async def _quad(self, session, part, **node):
         quad = (await self.send("DOM.getBoxModel", node, session))["model"][part]
         return quad[::2], quad[1::2]
 
-    def _save_shot(self, note_id, png, box, dpr):
+    def _save_shot(self, note_id, png):
         try:
             folder = paths.ensure_private_dir(paths.tmp_dir() / "notes")
             path = folder / f"{note_id}.png"
-            return str(path) if _crop(png, box, dpr, path) else None
-        except (OSError, ValueError):
+            path.write_bytes(png)
+            return str(path)
+        except OSError as e:
+            self.log(f"annotate: no screenshot: {e}")
             return None
 
     # --- the notes ---
