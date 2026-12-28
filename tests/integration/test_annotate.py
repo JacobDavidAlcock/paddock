@@ -37,9 +37,14 @@ def _pick(run, tab, target, act):
     out = {}
     worker = threading.Thread(target=lambda: out.update(_person(run, tab, meta="annotate", target=target)))
     worker.start()
-    time.sleep(2)
+    start = time.monotonic()
+    while "tab-busy" not in run("page_info()", tab, check=False).stderr:  # the picker is on: a slow machine needs a while
+        assert time.monotonic() - start < 25 and worker.is_alive(), f"the picker never came on: {out}"
+    on = time.monotonic() - start
+    time.sleep(0.5)  # the frames in the page get theirs a moment later
     act()
     worker.join(40)
+    print(f"picker on after {on:.1f} s, done after {time.monotonic() - start:.1f} s: {str(out)[:200]}")
     return out
 
 
