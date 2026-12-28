@@ -157,7 +157,7 @@ REPLAY_EVERY = 1.5  # seconds between collections of each active tab's recorded 
 JOURNAL_DAYS = float(os.environ.get("PD_JOURNAL_DAYS", 7))  # days of journal files kept on disk
 # Requests that only read harness state: not actions, so not journaled.
 QUIET = {"ping", "trail", "network_log", "console", "drain_events", "pending_dialog", "network", "session", "current_tab", "journal", "live", "frame", "tabs",
-         "ask_status", "notes", "frames", "responses", "contexts", "connection_status", "iframe_target"}
+         "ask_status", "notes", "unread_notes", "frames", "responses", "contexts", "connection_status", "iframe_target"}
 # PD_READONLY=1: agents may look but not act. js() is trusted code and still runs.
 READONLY_METHODS = {"Page.handleJavaScriptDialog", "DOM.setFileInputFiles", "DOM.setAttributeValue", "DOM.setAttributesAsText", "DOM.setNodeValue",
                     "DOM.setOuterHTML", "DOM.removeNode", "Page.setDownloadBehavior", "Browser.setDownloadBehavior"}
@@ -1016,6 +1016,7 @@ class Daemon:
             await self._close_inspect_tabs(targets)
         await self.cdp.send_raw("Target.setDiscoverTargets", {"discover": True})
         self._load({t["targetId"] for t in targets if t["type"] == "page"})
+        self.picker.load(STATE.with_name(f"{STATE.stem}-notes.json"))
         self._open_journal()
         log("connected")
 
@@ -1363,6 +1364,8 @@ class Daemon:
             if not req.get("person") or req.get("via") != "extension":
                 return {"error": "person-only: only the person can annotate, in the Chrome extension. annotations() reads "
                                  "what they left."}
+            if meta == "note" and req.get("delete"):
+                return self.picker.delete(str(req.get("id")))
             if meta == "note":
                 return self.picker.write(str(req.get("id")), str(req.get("text") or ""))
             tid = str(req.get("target"))
@@ -1375,7 +1378,10 @@ class Daemon:
             self.info[tid] = info
             return await self.picker.pick(tid, url, info.get("title", ""), self._register(tid).handle)
         if meta == "notes":
-            return {"notes": self.picker.take(bool(req.get("taken")))}
+            open_tab = lambda target: self._register(target).handle if target in self.info else None
+            return {"notes": self.picker.take(bool(req.get("taken")), open_tab)}
+        if meta == "unread_notes":
+            return {"notes": self.picker.unread() if req.get("person") else []}
         if meta in ("pause", "resume", "answer", "show", "live"):  # the person: `paddock watch`, the CLI
             t = self._resolve({**req, "person": True}, hold=False, touch=False)
             if meta == "live":  # a viewer opened, renewed or closed a tab's live view

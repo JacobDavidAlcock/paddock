@@ -1,7 +1,11 @@
 // The note for one pick. Page text only ever goes in as text, never as HTML.
 const $ = id => document.getElementById(id);
-let note = null, keep = false; // keep: it was sent, or its text (with the screenshot's path) was copied
-const drop = () => { if (note && !keep) chrome.runtime.sendMessage({cmd: "note", id: note.id, text: ""}); };
+let note = null, timer = null;
+let keep = false; // it was sent, or its text (with the screenshot's path) was copied: closing does not drop the pick
+let discard = false; // Esc was pressed once with text in the box
+
+const unsaved = () => note && !keep && !discard && $("text").value.trim();
+const say = text => { clearTimeout(timer); $("say").textContent = text; };
 
 chrome.storage.session.get("pick").then(({pick}) => {
   if (!pick || !pick.note) {
@@ -25,16 +29,27 @@ chrome.storage.session.get("pick").then(({pick}) => {
 function send() {
   const text = $("text").value.trim();
   if (!note || !text) return $("text").focus();
-  $("say").textContent = "Sending…";
-  chrome.runtime.sendMessage({cmd: "note", id: note.id, text}).then(r => {
-    if (!r.ok) $("say").textContent = "Not connected to paddock. Copy as text instead.";
-  });
+  say("Sending…");
+  const failed = () => say("Paddock did not answer. Try again, or copy it.");
+  timer = setTimeout(failed, 12000);
+  chrome.runtime.sendMessage({cmd: "note", id: note.id, text}).then(r => { if (!r.ok) failed(); }, failed);
 }
+
+function sent(waiting) {
+  keep = true;
+  clearTimeout(timer);
+  for (const e of document.body.children) e.hidden = e.id !== "done";
+  const b = document.createElement("b");
+  b.textContent = "Note sent";
+  $("done").replaceChildren(b, waiting ? "Your agent was waiting and has it now." : "Now tell your agent you left a note.");
+  setTimeout(() => window.close(), 2500);
+}
+
 chrome.storage.session.onChanged.addListener(({noted}) => {
   const r = noted && noted.newValue;
   if (!r || !note || r.id !== note.id) return;
-  if (r.error) return void ($("say").textContent = r.error);
-  if (r.sent) { keep = true; window.close(); }
+  if (r.error) say(r.error.replace(/^[a-z-]+: /, ""));
+  else if (r.sent) sent(r.waiting);
 });
 $("send").onclick = send;
 $("copy").onclick = async () => {
@@ -42,10 +57,16 @@ $("copy").onclick = async () => {
   await navigator.clipboard.writeText([$("text").value.trim(), "", `Page: ${note.title} ${note.url}`, `Element: <${e.tag}> ${e.selector || ""}`,
     e.text && `Text: ${e.text}`, note.screenshot && `Screenshot: ${note.screenshot}`].filter((l, i) => l || i === 1).join("\n"));
   keep = true;
-  $("say").textContent = "Copied.";
+  say("Copied.");
 };
+$("text").oninput = () => { if (discard) { discard = false; say(""); } };
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape") window.close();
+  if (e.key === "Escape") {
+    if (!unsaved()) return window.close();
+    discard = true;
+    say("Press Esc again to throw this note away.");
+  }
   if (e.key === "Enter" && !e.shiftKey && e.target === $("text") && !e.isComposing) { e.preventDefault(); send(); }
 });
-window.addEventListener("pagehide", drop);
+window.addEventListener("beforeunload", e => { if (unsaved()) e.preventDefault(); }); // Chrome asks before it closes
+window.addEventListener("pagehide", () => { if (note && !keep) chrome.runtime.sendMessage({cmd: "note", id: note.id, text: ""}); });

@@ -70,9 +70,10 @@ Notes:
 # Invariants
 - Nothing leaves the machine except the browser's own traffic (`tests/unit/test_privacy.py`).
 - Nothing the page can observe: no title edits, no `Runtime.enable`, harness JS in an isolated world, no extra headers
-  (`tests/integration/test_snapshot.py::test_the_page_sees_no_harness`). Two deliberate exceptions: agent tabs report
+  (`tests/integration/test_snapshot.py::test_the_page_sees_no_harness`). Three deliberate exceptions: agent tabs report
   themselves visible and focused, as a tab the person is looking at would (focus emulation, so Chrome does not throttle
-  them; `PD_KEEP_ACTIVE=0` turns it off), and `console_log(start=True)` enables Runtime on its tab until stopped.
+  them; `PD_KEEP_ACTIVE=0` turns it off), `console_log(start=True)` enables Runtime on its tab until stopped, and while the
+  person annotates, the page sees the keys they press (never the click).
 - A script drives only the tab it names; `bench/parallel.py --identity subagent` stays at 0 errors.
 
 # Security

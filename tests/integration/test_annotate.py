@@ -52,9 +52,9 @@ def _pick(run, tab, target, act):
     return out
 
 
-def _mouse(run, tab, x, y):
+def _mouse(run, tab, x, y, kinds=("mouseMoved", "mousePressed", "mouseReleased")):
     run(f"""{PERSON}
-for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+for kind in {kinds!r}:
     _send({{"method": "Input.dispatchMouseEvent", "person": True, "params": {{"type": kind, "x": {x}, "y": {y}, "clickCount": 1,
            "button": "none" if kind == "mouseMoved" else "left"}}}})
     wait(0.3)  # a person holds the button for a moment""", tab)
@@ -113,3 +113,26 @@ for kind in ("rawKeyDown", "keyUp"):
 def test_an_agent_cannot_start_the_picker(page):
     run, tab, target = page
     assert "person-only" in run(f"{PERSON}_send({{'meta': 'annotate', 'target': {target!r}}})", tab, check=False).stderr
+
+
+def test_a_click_without_moving_the_mouse_is_a_pick_too(page):
+    run, tab, target = page
+    _mouse(run, tab, 60, 50, kinds=("mouseMoved",))  # the pointer already rests on the button
+    run("js('saw.length = 0', world='page')", tab)
+    got = _pick(run, tab, target, lambda: _mouse(run, tab, 60, 50, kinds=("mousePressed", "mouseReleased")))
+    assert not BUTTON & set(run.json("import json; print(json.dumps(js('saw', world='page')))", tab))
+    assert got["note"]["element"]["tag"] == "button"
+
+
+def test_a_click_without_moving_the_mouse_in_a_cross_site_iframe_is_a_pick_too(page):
+    run, tab, target = page
+    _mouse(run, tab, 340, 90, kinds=("mouseMoved",))
+    got = _pick(run, tab, target, lambda: _mouse(run, tab, 340, 90, kinds=("mousePressed", "mouseReleased")))
+    assert not BUTTON & set(run.json("import json; print(json.dumps(js('saw', target_id=iframe_target('/card'), world='page')))", tab))
+    assert got["note"]["element"]["selector"] == "#pay"
+
+
+def test_a_click_is_taken_even_when_nothing_was_hovered(page):
+    run, tab, target = page
+    got = _pick(run, tab, target, lambda: _mouse(run, tab, 60, 50, kinds=("mousePressed", "mouseReleased")))
+    assert "note" in got and not BUTTON & set(run.json("import json; print(json.dumps(js('saw', world='page')))", tab))

@@ -38,10 +38,11 @@ def _daemon(req, timeout=10):
 def _state():
     try:
         tabs = _daemon({"meta": "tabs", "targets": True}).get("tabs", [])
+        notes = _daemon({"meta": "unread_notes"}).get("notes", [])
     except OSError:
-        return {"type": "state", "connected": False, "tabs": []}
+        return {"type": "state", "connected": False, "tabs": [], "notes": []}
     from .watch import watch_url
-    return {"type": "state", "connected": True, "watch": watch_url(),
+    return {"type": "state", "connected": True, "watch": watch_url(), "notes": notes,
             "tabs": [t for t in tabs if t.get("held") or t.get("ask")]}
 
 
@@ -78,8 +79,14 @@ def main():
             elif msg.get("cmd") == "annotate":  # lasts until the person picks: off this loop, which must hear them cancel
                 threading.Thread(target=_annotate, args=(msg.get("target"),), daemon=True).start()
             elif msg.get("cmd") == "note":
-                r = _daemon({"meta": "note", "id": msg.get("id"), "text": msg.get("text", ""), "via": "extension"})
+                try:
+                    r = _daemon({"meta": "note", "id": msg.get("id"), "text": msg.get("text", ""),
+                                 "delete": msg.get("delete"), "via": "extension"})
+                except (OSError, ValueError):
+                    r = {"error": "Paddock is not running. Your text is still here: run any paddock command and send it "
+                                  "again, or copy it."}
                 _write({"type": "noted", "id": msg.get("id"), **r})
+                _write(_state())
             elif msg.get("cmd") == "state":
                 _write(_state())
         except (OSError, KeyError, ValueError) as e:

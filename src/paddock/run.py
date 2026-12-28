@@ -91,7 +91,8 @@ Commands:
   paddock skill               print the paddock skill text
   paddock guide [topic]       list the browser-mechanics guides, or print one
   paddock setup claude|codex|cursor   install the skill and routing rule so agents pick paddock
-  paddock setup extension     the Chrome extension: agent tabs grouped and coloured, questions in the toolbar
+  paddock setup extension     the Chrome extension: agent tabs grouped and coloured, questions in the toolbar,
+                              Alt+A to leave an agent a note on a page element
   paddock watch               open the live dashboard: every agent tab, questions waiting for you, activity
   paddock log [t3|all] [-n N] [-f]   recent agent actions (-f: follow)
   paddock answer t3 [done|deny] [note]   answer an agent waiting in ask_human()

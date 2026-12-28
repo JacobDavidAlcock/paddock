@@ -156,8 +156,23 @@ ev(box, 'document.getElementById("text").value = "Make it green"; document.getEl
 res['notes'] = annotations(wait=10)
 res['count'] = js("document.getElementById('n').textContent")
 time.sleep(0.5)
+res['said'] = ev(box, 'document.getElementById("done").innerText')
+time.sleep(3)
 res['open'] = any('note.html' in t['url'] for t in cdp('Target.getTargets')['targetInfos'])
 res['after'] = ev(sw, 'chrome.action.getBadgeText({})')
+# Esc does not throw typed text away at once; a note nobody collects is listed, and the person can take it back.
+ev(sw, 'pressed = 0; annotate()'); time.sleep(1)
+for kind in ('mousePressed', 'mouseReleased'):
+    _send({'method': 'Input.dispatchMouseEvent', 'person': True, 'params': {'type': kind, 'x': x, 'y': y, 'button': 'left', 'clickCount': 1}})
+box = attach('note.html'); time.sleep(0.5)
+ev(box, 'document.getElementById("text").value = "Second"; document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"}))')
+time.sleep(0.5)
+res['esc'] = ev(box, 'document.getElementById("say").textContent')
+ev(box, 'document.getElementById("send").click()'); time.sleep(4)
+unread = lambda: ev(sw, 'chrome.storage.session.get("state").then(s => s.state.notes.map(n => n.note))')
+res['unread'] = unread()
+ev(sw, 'chrome.storage.session.get("state").then(s => port.postMessage({cmd: "note", id: s.state.notes[0].id, delete: true}))'); time.sleep(1)
+res['deleted'] = [unread(), annotations()]
 # Holding the shortcut down repeats it: one pick on a page, one message where there is nothing to annotate.
 boxes = lambda: sum('note.html' in t['url'] for t in cdp('Target.getTargets')['targetInfos'])
 hold = 'new Promise(async done => { for (let i = 0; i < 20; i++) { onCommand("annotate"); await new Promise(r => setTimeout(r, 60)) } done() })'
@@ -174,6 +189,8 @@ print(json.dumps(res))
     res = json.loads(out.stdout.strip().splitlines()[-1])
     assert res["key"] in ("Alt+A", "⌥A") and res["badge"] == "pick" and res["what"] == "<button> Add" and res["shot"], res
     assert [(n["note"], n["element"]["selector"]) for n in res["notes"]] == [("Make it green", "#b")]
+    assert res["said"].split("\n")[0] == "Note sent" and res["esc"].startswith("Press Esc again"), res
+    assert res["unread"] == ["Second"] and res["deleted"] == [[], []], res
     assert res["held"] == [True, 0] and res["cancelled"] == [False, 0], res
     assert res["nowhere"] == [False, 1, "Paddock can't annotate this page. Open a website and try again."], res
     assert res["count"] == "0" and not res["open"] and res["after"] == "", res  # not clicked; the note window closed itself

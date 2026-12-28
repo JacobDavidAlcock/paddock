@@ -12,7 +12,7 @@ async function render() {
   dash.onclick = e => { e.preventDefault(); chrome.tabs.create({url: s.watch}); };
   if (!s.connected) {
     document.getElementById("asks").innerHTML = `<div class="empty">Not connected to paddock. Run <b>paddock setup extension</b>, then any paddock command.${s.error ? "<br><br>" + esc(s.error) : ""}</div>`;
-    document.getElementById("tabs").innerHTML = "";
+    document.getElementById("tabs").innerHTML = document.getElementById("notes").innerHTML = "";
     return;
   }
   const asks = s.tabs.filter(t => t.ask);
@@ -22,6 +22,10 @@ async function render() {
       ? `<button data-a="deny" data-t="${esc(t.tab)}" data-k="${esc(t.ask.id)}">Deny</button> <button class="primary" data-a="approve" data-t="${esc(t.tab)}" data-k="${esc(t.ask.id)}">Approve</button>`
       : `<button class="primary" data-a="done" data-t="${esc(t.tab)}" data-k="${esc(t.ask.id)}">Done</button>`}
     <button data-show="${esc(t.target)}">Open tab</button></div>`).join("");
+  const notes = s.notes || [];
+  document.getElementById("notes").innerHTML = notes.length ? `<h2>Notes waiting for an agent</h2>` + notes.map(n =>
+    `<div class="note"><div title="${esc(n.note)}">${esc(n.note)}<br><span class="who">${esc(n.title)}</span></div><button data-drop="${esc(n.id)}">Delete</button></div>`).join("") : "";
+  document.querySelectorAll("[data-drop]").forEach(b => b.onclick = () => chrome.runtime.sendMessage({cmd: "note", id: b.dataset.drop, delete: true}));
   const held = s.tabs.filter(t => t.held);
   document.getElementById("tabs").innerHTML = held.length ? held.map(t => `<div class="tab" data-show="${esc(t.target)}"><b>${esc(t.tab)}</b>
     <span>${esc(t.label || t.task || "")} ${esc(t.title || t.url)}</span></div>`).join("") : `<div class="empty">No agent is using your browser.</div>`;

@@ -216,7 +216,8 @@ def extension(opts):
             done.append(f"native host  {d / (HOST_NAME + '.json')}")
         if not dirs:
             done.append("native host  no Chromium-family browser profile found; pass --browser-dir <its user data dir>")
-    done.append("then, once: chrome://extensions → turn on Developer mode → Load unpacked → choose " + str(target))
+    done.append("first time:  chrome://extensions → turn on Developer mode → Load unpacked → choose " + str(target))
+    done.append("updating:    chrome://extensions → the reload icon on Paddock")
     return done
 
 

@@ -1,5 +1,6 @@
 """Annotate: who may start the picker, and what happens to the notes. The pick itself: tests/integration/test_annotate.py."""
 import asyncio
+import time
 
 import pytest
 
@@ -22,7 +23,8 @@ async def _picking(d, **f):
 
 
 def _draft(d, note_id="n1"):
-    d.picker.notes[note_id] = {"id": note_id, "note": "", "state": "draft", "tab": "t1", "element": {"tag": "button"}}
+    d.picker.notes[note_id] = {"id": note_id, "note": "", "state": "draft", "at": time.time(), "tab": "t1", "target": "p", "url": PAGE[1],
+                                "title": "Cart", "element": {"tag": "button"}}
 
 
 @pytest.mark.parametrize("req", [meta("annotate", target="p"), {**meta("annotate", target="p"), "person": True}, meta("note", id="n1", text="x")])
@@ -117,6 +119,66 @@ def test_a_note_closed_without_text_is_dropped(tmp_path):
     d.picker.notes["n1"]["screenshot"] = str(shot)
     assert _run(d, _person("note", id="n1", text=""))[0] == {"dropped": "n1"} and not shot.exists()
     assert _run(d, _person("note", id="n1", text="late"))[0]["error"].startswith("note-unknown")
+
+
+def test_notes_survive_a_restart(tmp_path):
+    file, shot = tmp_path / "notes.json", tmp_path / "n1.png"
+    shot.write_bytes(b"x")
+    d = _daemon(PAGE)
+    d.picker.load(file)
+    _draft(d, "n1"), _draft(d, "n2")
+    d.picker.notes["n1"]["screenshot"] = str(shot)
+    _run(d, _person("note", id="n1", text="Mine"))
+    again = _daemon(PAGE)  # the daemon after it: tab handles may have changed
+    again._register("another")
+    again.picker.load(file)
+    assert _run(again, {**meta("unread_notes"), "person": True}) == [{"notes": [{"id": "n1", "note": "Mine", "title": "Cart"}]}]
+    assert _run(again, _person("note", id="n2", text="Typed during the restart"))[0]["sent"] == "n2"
+    [got] = _run(again, meta("notes"))
+    assert [(n["note"], n["tab"]) for n in got["notes"]] == [("Mine", "t2"), ("Typed during the restart", "t2")]
+    third = _daemon()  # the tab closed meanwhile
+    third.picker.load(file)
+    assert _run(third, meta("notes")) == [{"notes": []}]
+    assert all("tab" not in n for n in _run(third, meta("notes", taken=True))[0]["notes"])
+
+
+def test_an_unread_note_keeps_its_screenshot_and_a_collected_one_goes_after_a_day(tmp_path):
+    d = _daemon()
+    for i in ("old", "read"):
+        _draft(d, i)
+        (tmp_path / i).write_bytes(b"x")
+        d.picker.notes[i].update(at=time.time() - 2 * picker.MAX_AGE, screenshot=str(tmp_path / i), state="sent" if i == "old" else "taken")
+    _draft(d)
+    _run(d, _person("note", id="n1", text="x"))
+    assert set(d.picker.notes) == {"old", "n1"} and (tmp_path / "old").exists() and not (tmp_path / "read").exists()
+
+
+def test_a_damaged_notes_file_does_not_stop_the_daemon(tmp_path):
+    (tmp_path / "n.json").write_text('[{"id": 1}')
+    d = _daemon()
+    d.picker.load(tmp_path / "n.json")
+    assert d.picker.notes == {}
+
+
+def test_the_person_can_take_a_note_back_until_it_is_collected():
+    d = _daemon()
+    _draft(d, "n1"), _draft(d, "n2")
+    _run(d, _person("note", id="n1", text="a"), _person("note", id="n1", text=""), _person("note", id="n2", text="b"))
+    assert len(d.picker.unread()) == 2  # closing the box after sending does not drop it
+    assert _run(d, meta("note", id="n1", delete=True))[0]["error"].startswith("person-only")
+    _run(d, _person("note", id="n1", delete=True))
+    [got] = _run(d, meta("notes"))
+    assert [n["note"] for n in got["notes"]] == ["b"]
+    _run(d, _person("note", id="n2", delete=True))
+    assert len(_run(d, meta("notes", taken=True))[0]["notes"]) == 1
+
+
+def test_the_person_hears_whether_an_agent_was_waiting():
+    d = _daemon()
+    _draft(d, "n1"), _draft(d, "n2")
+    assert _run(d, _person("note", id="n1", text="a"))[0]["waiting"] is False
+    _run(d, meta("notes"))
+    assert _run(d, _person("note", id="n2", text="b"))[0]["waiting"] is True
 
 
 def test_annotations_waits_for_the_first_note(monkeypatch):

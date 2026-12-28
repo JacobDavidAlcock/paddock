@@ -6,9 +6,9 @@ body{margin:0;padding:14px;display:flex;flex-direction:column;gap:10px;backgroun
 h1{font-size:15px;margin:0;font-weight:650}#shot{max-width:100%;max-height:110px;object-fit:contain;align-self:flex-start;border:1px solid var(--line);border-radius:6px}
 #what{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#what b{color:var(--ink)}
 textarea{flex:1;font:inherit;font-size:14px;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:8px;padding:9px;resize:none;outline-color:var(--accent)}
-footer{display:flex;gap:8px;align-items:center}[hidden]{display:none}#say{flex:1;color:var(--muted)}
+footer{display:flex;gap:8px;align-items:center}[hidden]{display:none!important}#done{margin:auto;text-align:center;font-size:15px}#done b{display:block;font-size:18px;margin-bottom:4px}#say{flex:1;color:var(--muted)}
 button{font:inherit;font-weight:550;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:7px;padding:5px 12px;cursor:pointer}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-</style></head><body><h1 id="title">Leave a note for your agent</h1><img id="shot" alt="The element you picked" hidden><div id="what"></div><textarea id="text" aria-label="Note for your agent" placeholder="What should your agent know or do?"></textarea>
+</style></head><body><div id="done" role="status" hidden></div><h1 id="title">Leave a note for your agent</h1><img id="shot" alt="The element you picked" hidden><div id="what"></div><textarea id="text" aria-label="Note for your agent" placeholder="What should your agent know or do?"></textarea>
 <footer><span id="say" role="status"></span><button id="copy">Copy as text</button><button id="send" class="primary">Send</button></footer>
 <script src="note.js"></script></body></html>

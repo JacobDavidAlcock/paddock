@@ -55,7 +55,9 @@ groups, and the toolbar button shows and answers agents' questions. Press `Alt+A
 element and leave a note for an agent (`paddock guide annotate`). The extension reads Chrome's target list (the
 "debugger" permission) only to match tabs; it never attaches to a page itself.
 
-After you upgrade paddock, run `paddock setup extension` again and reload Paddock at `chrome://extensions`.
+After you upgrade paddock, run `paddock setup extension` again, then click the reload icon on Paddock at
+`chrome://extensions`. If `Alt+A` does nothing afterwards, set it at `chrome://extensions/shortcuts`: Chrome can leave a
+new shortcut empty when it updates an extension.
 
 ## Recording consent
 
