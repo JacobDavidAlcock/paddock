@@ -41,7 +41,9 @@ def test_pages_agents_may_not_see_are_not_annotated(monkeypatch, url, error):
     assert d.cdp.sent("Target.attachToTarget") == []
 
 
-def test_a_pick_leaves_the_persons_tab_as_it_was():
+def test_a_pick_leaves_the_persons_tab_as_it_was(monkeypatch):
+    monkeypatch.setattr(picker, "RELEASE", 0)
+
     async def go():
         d = _daemon(PAGE)
         d.picker._describe = lambda *a: asyncio.sleep(0, ({"tag": "button"}, None))  # the fake browser has no page
@@ -50,6 +52,7 @@ def test_a_pick_leaves_the_persons_tab_as_it_was():
         d._record_event("Overlay.inspectNodeRequested", {"backendNodeId": 7}, session)
         note = (await task)["note"]
         assert note["tab"] == "t1" and note["url"] == PAGE[1]
+        await asyncio.sleep(0.05)
         assert len(d.cdp.sent("Target.detachFromTarget")) == len(d.cdp.sent("Target.attachToTarget")) == 2 and not d.tabs["t1"].held and d.tabs["t1"].session is None
         assert d.picker.target is None and "Runtime.enable" not in [m for m, _p, _s in d.cdp.calls]
     asyncio.run(go())

@@ -9,6 +9,7 @@ from . import paths
 
 CALL_TIMEOUT = 5.0  # s for one CDP command: a call Chrome never answers must not keep the tab busy
 PICK_TIMEOUT = 30.0  # s without a click before the picker turns itself off
+RELEASE = 3.0  # s the session outlives a pick: Chrome picks on the press, and only this session hides the release
 KEEP = 100  # notes remembered
 SHOT_MARGIN = 16  # CSS px of the page shown around the element
 SHOT_AGE = 86400.0  # s a screenshot stays on disk
@@ -111,6 +112,7 @@ class Picker:
                 await asyncio.sleep(0.02)
         self.target, self.done = target, asyncio.get_running_loop().create_future()
         main = hint = None
+        picked = False
         try:
             hint = await _quiet(self._hint(target))
             main = (await self.send("Target.attachToTarget", {"targetId": target, "flatten": True}, None))["sessionId"]
@@ -120,6 +122,7 @@ class Picker:
                 result = await asyncio.wait_for(self.done, PICK_TIMEOUT)
             except asyncio.TimeoutError:
                 return {"cancelled": "timeout"}
+            picked = result[0] == "picked"
             await self._disarm()  # before the screenshot: the highlight and the hint must not be in it
             hint = await self._detach(hint)
             if result[0] == "cancelled":
@@ -135,14 +138,23 @@ class Picker:
             preview = await asyncio.to_thread(_preview, note["screenshot"]) if note.get("screenshot") else None
             return {"note": {**self.view(note), "preview": preview}}
         finally:
-            await self._disarm()
             await self._detach(hint)
-            await self._detach(main)
+            if picked:
+                self._later(self._detach(main, after=RELEASE))
+            else:
+                await self._disarm()
+                await self._detach(main)
             self.sessions.clear()
             self.target = self.done = None
 
-    async def _detach(self, session):
+    def _later(self, work):
+        task = asyncio.get_running_loop().create_task(work)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _detach(self, session, after=0):
         if session:
+            await asyncio.sleep(after)
             await _quiet(self.send("Target.detachFromTarget", {"sessionId": session}, None))
 
     async def _hint(self, target):
@@ -161,9 +173,9 @@ class Picker:
         await self.send("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}, session)
 
     async def _disarm(self):
+        """Picker and highlight off. Overlay stays enabled: it swallows the release of the button that picked."""
         for s in list(self.sessions):
             await _quiet(self.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": {}}, s))
-            await _quiet(self.send("Overlay.disable", {}, s))
 
     def event(self, method, params, session):
         """Take an event of the picker's own sessions. Returns whether it was one."""
@@ -179,9 +191,7 @@ class Picker:
             self.cancel()
         elif method == "Target.attachedToTarget" and params["targetInfo"]["type"] == "iframe" and not self.done.done():
             self.sessions[params["sessionId"]] = (params["targetInfo"]["targetId"], session)
-            task = asyncio.get_running_loop().create_task(_quiet(self._arm(params["sessionId"])))
-            self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
+            self._later(_quiet(self._arm(params["sessionId"])))
         return True
 
     # --- what was picked ---

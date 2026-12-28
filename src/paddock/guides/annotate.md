@@ -36,7 +36,7 @@ or 30 seconds without a click turns it off. They can change the shortcut at `chr
 
 ## What the page can see
 
-Not the picker, the banner, the highlight or the click. It does see keys pressed while the picker is on, such as Esc.
+Not the picker, the banner, the highlight or the click. Once the picker is off, it sees the pointer where it is. It does see keys pressed while the picker is on, such as Esc.
 
 ## Errors
 
