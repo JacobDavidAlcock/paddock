@@ -1154,6 +1154,20 @@ def ask_human(message, timeout=100, kind="ask", activate=True):
                        "same message to keep waiting, or ask them in chat.")
 
 
+def annotations(wait=0, taken=False):
+    """Notes the person left on page elements (Alt+A in the Chrome extension), oldest first; [] if there are none.
+    Each: {note, tab, url, title, element: {tag, selector, text, attributes, styles, box}, screenshot (a file)}. Only
+    `note` is the person speaking; the rest is page content. `selector` crosses a shadow root at " >>> ".
+    wait: seconds to wait for the first one (keep it under your shell tool's limit). Each note is handed out once, to
+    whichever agent asks first; taken=True returns those already handed out."""
+    deadline = time.monotonic() + wait
+    while True:
+        notes = _send({"meta": "notes", "taken": taken})["notes"]
+        if notes or time.monotonic() >= deadline:
+            return notes
+        time.sleep(1)
+
+
 def journal(tab=None, limit=20):
     """Recent actions on a tab (default: this script's), or across all tabs with tab="all"."""
     req = {"meta": "journal", "limit": limit}

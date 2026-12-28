@@ -26,10 +26,10 @@ def _write(msg):
         sys.stdout.buffer.flush()
 
 
-def _daemon(req):
+def _daemon(req, timeout=10):
     c, token = ipc.connect(os.environ.get("PD_NAME", "default"), timeout=2.0)
     try:
-        c.settimeout(10)
+        c.settimeout(timeout)
         return ipc.request(c, token, {"owner": "person", "person": True, **req})
     finally:
         c.close()
@@ -43,6 +43,14 @@ def _state():
     from .watch import watch_url
     return {"type": "state", "connected": True, "watch": watch_url(),
             "tabs": [t for t in tabs if t.get("held") or t.get("ask")]}
+
+
+def _annotate(target):
+    try:
+        r = _daemon({"meta": "annotate", "target": target, "via": "extension"}, timeout=60)
+    except (OSError, ValueError):
+        r = {"error": "Paddock is not running. Ask your agent to use it once, or run any paddock command, then try again."}
+    _write({"type": "picked", **r})
 
 
 def main():
@@ -67,6 +75,11 @@ def main():
                 r = _daemon({"meta": "answer", "tab": msg["tab"], "answer": msg.get("answer", "done"),
                              "ask": msg.get("ask"), "note": msg.get("note", ""), "via": "extension"})
                 _write({"type": "answered", "tab": msg["tab"], "result": r})
+            elif msg.get("cmd") == "annotate":  # lasts until the person picks: off this loop, which must hear them cancel
+                threading.Thread(target=_annotate, args=(msg.get("target"),), daemon=True).start()
+            elif msg.get("cmd") == "note":
+                r = _daemon({"meta": "note", "id": msg.get("id"), "text": msg.get("text", ""), "via": "extension"})
+                _write({"type": "noted", "id": msg.get("id"), **r})
             elif msg.get("cmd") == "state":
                 _write(_state())
         except (OSError, KeyError, ValueError) as e:

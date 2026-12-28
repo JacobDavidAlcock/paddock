@@ -4,7 +4,8 @@ async function tabIdOf(target) {
   return t ? t.tabId : undefined;
 }
 async function render() {
-  const {state} = await chrome.storage.session.get("state");
+  const {state, picking} = await chrome.storage.session.get(["state", "picking"]);
+  document.getElementById("annotate").textContent = picking ? "Cancel annotating" : "Annotate";
   const s = state || {connected: false, tabs: []};
   const dash = document.getElementById("dash");
   dash.style.display = s.watch ? "" : "none";
@@ -31,5 +32,14 @@ async function render() {
     if (tabId !== undefined) chrome.runtime.sendMessage({cmd: "show", tabId});
   });
 }
+document.getElementById("annotate").onclick = async e => {
+  e.preventDefault();
+  await chrome.runtime.sendMessage({cmd: "annotate"});
+  window.close();
+};
+chrome.commands.getAll().then(all => {
+  const key = (all.find(c => c.name === "annotate") || {}).shortcut;
+  document.getElementById("annotate").title = key ? `Shortcut: ${key}` : "No shortcut yet: set one at chrome://extensions/shortcuts";
+});
 render();
 chrome.storage.session.onChanged.addListener(render);

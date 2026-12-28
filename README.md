@@ -62,6 +62,8 @@ paddock watch
   of what it did. Passwords are masked in replays.
 - **In Chrome too.** `paddock setup extension` puts each agent's tabs in a named, coloured tab group, and shows
   waiting questions on its toolbar button.
+- **Point at things.** With the extension, press `Alt+A` (`Option+A` on a Mac), click an element and type a note. Your
+  agent gets the note, the element and a screenshot of it. `paddock guide annotate`.
 
 The dashboard runs on 127.0.0.1 behind a random token. From a terminal: `paddock log -f`,
 `paddock answer t3 done`, `paddock pause t3`.
@@ -121,6 +123,7 @@ and are printed as `•••` if they reach a script's output. `paddock guide l
 | **Iframes** | Same-site and cross-site iframes appear in `snapshot()` (`f1:r3`), and their refs click and fill. |
 | **Re-renders** | When a page replaces an element the agent was about to use, Paddock finds the new one by role and name, and says so. |
 | **The person** | `ask_human("Please log in")` hands the tab over and waits. Payment clicks wait for approval (`PD_CONFIRM`). |
+| **Your notes** | `annotations()` returns the notes you left on page elements: your words, a selector, styles and a screenshot. |
 | **Separate profiles** | `new_tab(url, context="fresh")` has none of your logins; `context="b"` is a second account. |
 | **Tidy up** | `new_tab(..., task="x")` then `release_tabs(task="x")`. A Claude Code hook releases a session's tabs when it ends. |
 | **Guardrails** | `PD_DENY` / `PD_ALLOW` sites, `PD_READONLY=1` (look, don't act), and a local journal of every action. |

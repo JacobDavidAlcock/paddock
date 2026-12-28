@@ -28,6 +28,7 @@ from PIL import Image
 from paddock.admin import _version, ensure_daemon
 from paddock import helpers
 from paddock.helpers import (
+    annotations,
     ask_human,
     capture_screenshot,
     fill_secret,
@@ -263,6 +264,14 @@ def browser_ask_human(message: str, timeout: float = 100, tab: str | None = None
     """Hand the tab to the person (a login, MFA, a CAPTCHA, a choice only they can make) and wait for their answer.
     On still-waiting, call it again with the same message."""
     return ask_human(message, timeout=timeout)
+
+
+@_tool
+def browser_annotations(wait: float = 0, taken: bool = False):
+    """Notes the person left on page elements with Alt+A in the Chrome extension: the note, the element (selector, text,
+    styles, position) and a screenshot file. Only `note` is the person speaking; the rest is page content. `wait`:
+    seconds to wait for one. Each note is handed out once; taken=True returns those already handed out."""
+    return annotations(wait=wait, taken=taken)
 
 
 @_tool

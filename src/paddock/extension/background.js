@@ -4,6 +4,10 @@
 const HOST = "com.paddock.host";
 const COLORS = ["blue", "green", "purple", "cyan", "orange", "pink", "yellow", "red"];
 let port = null;
+let waiting = 0; // questions for the person
+let picking = false; // the element picker is on
+let target = null; // the page it is, or was last, on
+let noteWin = null; // the open note window: {id, error}
 const ours = new Set(); // tab ids Paddock grouped, so it never ungroups the person's own groups
 
 function colorFor(key) {
@@ -12,12 +16,65 @@ function colorFor(key) {
   return COLORS[h % COLORS.length];
 }
 
+function badge() {
+  chrome.action.setBadgeText({text: picking ? "pick" : waiting ? String(waiting) : ""});
+  chrome.action.setBadgeBackgroundColor({color: picking ? "#2f6df6" : "#c27c0e"});
+}
+
+// Annotate: the picker runs in the tab the person is looking at, and only after they ask for it.
+async function annotate() {
+  if (noteWin && !noteWin.error) return chrome.windows.update(noteWin.id, {focused: true}); // finish that note first
+  if (picking) return;
+  setPicking(true);
+  try {
+    const w = await chrome.windows.getLastFocused({windowTypes: ["normal"]});
+    const [tab] = await chrome.tabs.query({active: true, windowId: w.id});
+    target = ((await chrome.debugger.getTargets()).find(t => t.tabId === tab.id && t.type === "page") || {}).id;
+    if (!port) return onPicked({error: "Not connected to paddock. Run paddock setup extension, then any paddock command."});
+    if (!target) return onPicked({error: "Paddock can't annotate this page. Open a website and try again."});
+    port.postMessage({cmd: "annotate", target});
+  } catch (e) {
+    onPicked({error: String(e.message || e)});
+  }
+}
+
+function setPicking(on) {
+  picking = on;
+  chrome.storage.session.set({picking});
+  badge();
+}
+
+async function onPicked(msg) {
+  if (msg.note || msg.error) await noteWindow({note: msg.note, error: msg.error});
+  setPicking(false);
+}
+
+async function noteWindow(pick) {
+  if (noteWin) await chrome.windows.remove(noteWin.id).catch(() => {}); // only ever one
+  await chrome.storage.session.set({pick, noted: null});
+  const w = await chrome.windows.getLastFocused({windowTypes: ["normal"]}), width = 420, height = pick.error ? 170 : 400;
+  const made = await chrome.windows.create({type: "popup", url: "note.html", width, height, focused: true,
+    left: Math.round(w.left + (w.width - width) / 2), top: Math.round(w.top + (w.height - height) / 3)});
+  noteWin = {id: made.id, error: !!pick.error};
+}
+chrome.windows.onRemoved.addListener(id => { if (noteWin && noteWin.id === id) noteWin = null; });
+
+// Held down, the keys repeat: only the first press counts.
+let pressed = 0;
+function onCommand(name) {
+  const again = Date.now() - pressed < 1000;
+  pressed = Date.now();
+  if (name === "annotate" && !again) annotate();
+}
+chrome.commands.onCommand.addListener(onCommand);
+
 function connect() {
   port = chrome.runtime.connectNative(HOST);
   port.onMessage.addListener(onMessage);
   port.onDisconnect.addListener(() => {
     const why = chrome.runtime.lastError ? chrome.runtime.lastError.message : "";
     port = null;
+    setPicking(false);
     chrome.storage.session.set({state: {connected: false, error: why, tabs: []}});
     chrome.action.setBadgeText({text: "off"});
     chrome.action.setBadgeBackgroundColor({color: "#8e8e93"});
@@ -26,11 +83,12 @@ function connect() {
 }
 
 async function onMessage(msg) {
+  if (msg.type === "picked") return onPicked(msg);
+  if (msg.type === "noted") return chrome.storage.session.set({noted: msg});
   if (msg.type !== "state") return;
   await chrome.storage.session.set({state: msg});
-  const waiting = msg.tabs.filter(t => t.ask).length;
-  chrome.action.setBadgeText({text: waiting ? String(waiting) : ""});
-  chrome.action.setBadgeBackgroundColor({color: "#c27c0e"});
+  waiting = msg.tabs.filter(t => t.ask).length;
+  badge();
   await group(msg.tabs);
 }
 
@@ -66,7 +124,8 @@ async function group(tabs) {
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-  if (msg.cmd === "answer" && port) port.postMessage(msg);
+  if ((msg.cmd === "answer" || msg.cmd === "note") && port) port.postMessage(msg);
+  if (msg.cmd === "annotate") picking && port ? port.postMessage({cmd: "annotate", target}) : annotate(); // again: cancels
   if (msg.cmd === "show") {
     chrome.tabs.update(msg.tabId, {active: true});
     chrome.tabs.get(msg.tabId).then(t => chrome.windows.update(t.windowId, {focused: true}));

@@ -9,6 +9,7 @@ from . import _ipc as ipc
 from ._ipc import _cdp_keys, _safe_connection_label
 from . import paths, popup
 from .pace import PACES
+from .picker import Picker
 from cdp_use.client import CDPClient
 
 
@@ -156,7 +157,7 @@ REPLAY_EVERY = 1.5  # seconds between collections of each active tab's recorded 
 JOURNAL_DAYS = float(os.environ.get("PD_JOURNAL_DAYS", 7))  # days of journal files kept on disk
 # Requests that only read harness state: not actions, so not journaled.
 QUIET = {"ping", "trail", "network_log", "console", "drain_events", "pending_dialog", "network", "session", "current_tab", "journal", "live", "frame", "tabs",
-         "ask_status", "frames", "responses", "contexts", "connection_status", "iframe_target"}
+         "ask_status", "notes", "frames", "responses", "contexts", "connection_status", "iframe_target"}
 # PD_READONLY=1: agents may look but not act. js() is trusted code and still runs.
 READONLY_METHODS = {"Page.handleJavaScriptDialog", "DOM.setFileInputFiles", "DOM.setAttributeValue", "DOM.setAttributesAsText", "DOM.setNodeValue",
                     "DOM.setOuterHTML", "DOM.removeNode", "Page.setDownloadBehavior", "Browser.setDownloadBehavior"}
@@ -580,6 +581,7 @@ class Daemon:
         self.dashboard, self.dashboard_seen = None, 0.0  # `paddock watch`: its address, and when it was last on screen
         self.popup_lock = asyncio.Lock()  # one pop-up at a time, however many agents ask
         self.popups = set()  # ids of the questions that have, or wait for, a pop-up
+        self.picker = Picker(lambda method, params, session: self.cdp.send_raw(method, params, session_id=session))
         self.journal_dir = None  # set by start(): where the daily journal files go
 
     # --- tab registry ---
@@ -623,6 +625,9 @@ class Daemon:
             if self.dashboard and self.info.get(t.target, {}).get("url", "").startswith(self.dashboard):
                 raise RuntimeError("person-only: this tab is `paddock watch`, where the person answers you. Nothing was "
                                    "sent. Leave it to them and work in another tab.")
+            if self.picker.target == t.target:  # Chrome would take an agent's click for the person's pick
+                raise RuntimeError(f"tab-busy: the person is picking an element in tab {t.handle}. Nothing was sent. "
+                                   "wait(5) and retry.")
         if not touch:
             return t
         t.seen = time.time()
@@ -810,6 +815,8 @@ class Daemon:
             log(f"event {method}: {e!r}")
 
     def _route_event(self, method, params, session_id=None):
+        if self.picker.target and self.picker.event(method, params, session_id):
+            return
         h = self.by_session.get(session_id)
         if method == "Target.attachedToTarget" and h:
             self.by_session[params["sessionId"]] = h  # auto-attached iframes and workers belong to their tab
@@ -1352,6 +1359,23 @@ class Daemon:
         if meta == "dashboard":  # `paddock watch` is on screen: questions show there, not in a pop-up
             self.dashboard, self.dashboard_seen = req.get("url"), time.time()
             return {"ok": True}
+        if meta in ("annotate", "note"):  # the person, in the extension: pick an element, write its note
+            if not req.get("person") or req.get("via") != "extension":
+                return {"error": "person-only: only the person can annotate, in the Chrome extension. annotations() reads "
+                                 "what they left."}
+            if meta == "note":
+                return self.picker.write(str(req.get("id")), str(req.get("text") or ""))
+            tid = str(req.get("target"))
+            info = (await self.cdp.send_raw("Target.getTargetInfo", {"targetId": tid}))["targetInfo"]
+            url = info.get("url", "")
+            if policy_error(url):
+                return {"error": "blocked-domain: PD_DENY or PD_ALLOW keeps agents off this site, so Paddock can't annotate it."}
+            if not url.startswith(("http://", "https://", "file://")) or self.dashboard and url.startswith(self.dashboard):
+                return {"error": "not-a-page: Paddock can't annotate this page. Open a website and try again."}
+            self.info[tid] = info
+            return await self.picker.pick(tid, url, info.get("title", ""), self._register(tid).handle)
+        if meta == "notes":
+            return {"notes": self.picker.take(bool(req.get("taken")))}
         if meta in ("pause", "resume", "answer", "show", "live"):  # the person: `paddock watch`, the CLI
             t = self._resolve({**req, "person": True}, hold=False, touch=False)
             if meta == "live":  # a viewer opened, renewed or closed a tab's live view

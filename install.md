@@ -51,8 +51,11 @@ Optional, in each repository where agents should log in for you: `paddock secret
 
 Optional, the Chrome extension: `paddock setup extension`, then in Chrome open `chrome://extensions`, turn on
 Developer mode, choose Load unpacked and pick the folder it prints. Agent tabs then sit in named, coloured tab
-groups, and the toolbar button shows and answers agents' questions. It reads Chrome's target list (the
-"debugger" permission) only to match tabs; it never attaches to a page.
+groups, and the toolbar button shows and answers agents' questions. Press `Alt+A` (`Option+A` on a Mac) to pick an
+element and leave a note for an agent (`paddock guide annotate`). The extension reads Chrome's target list (the
+"debugger" permission) only to match tabs; it never attaches to a page itself.
+
+After you upgrade paddock, run `paddock setup extension` again and reload Paddock at `chrome://extensions`.
 
 ## Recording consent
 

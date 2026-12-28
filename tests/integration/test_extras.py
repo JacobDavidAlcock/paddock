@@ -115,3 +115,65 @@ print(json.dumps(v))
     assert out.returncode == 0, out.stderr
     state = json.loads(out.stdout.strip().splitlines()[-1])
     assert state["groups"] and state["groups"][0][0] == "✋ shopper" and state["badge"] == "1", state
+
+
+def test_a_note_written_in_the_extension_reaches_an_agent(chrome_with_extension):
+    env, site, _ = chrome_with_extension
+    run = lambda code, *a: subprocess.run([sys.executable, "-m", "paddock.run", *a], input=code.replace("BASE", site.base),
+                                          env=env, capture_output=True, encoding="utf-8", timeout=90)
+    tab = run("print(new_tab('BASE/app')); wait_for_load(); cdp('Page.bringToFront')").stdout.split()[1]
+    if run("print(any('ljccgmapcdldiehdgcjgdknkcipffafa' in t['url'] for t in cdp('Target.getTargets')['targetInfos']))", tab).stdout.strip() != "True":
+        pytest.skip("this Chrome ignores --load-extension (branded Chrome 137+): set PD_TEST_EXTENSION_CHROME")
+    out = run("""
+import json, time
+from paddock.helpers import _send
+def attach(part):
+    end = time.time() + 15
+    while time.time() < end:
+        for t in cdp('Target.getTargets')['targetInfos']:
+            if 'ljccgmapcdldiehdgcjgdknkcipffafa' in t['url'] and part in t['url']:
+                return cdp('Target.attachToTarget', targetId=t['targetId'], flatten=True)['sessionId']
+        time.sleep(0.2)
+    raise SystemExit('no ' + part)
+def ev(sid, e):
+    return cdp('Runtime.evaluate', session_id=sid, awaitPromise=True, returnByValue=True, expression=e)['result'].get('value')
+sw = attach('background.js')
+end = time.time() + 15
+while not ev(sw, 'chrome.storage.session.get("state").then(s => !!(s.state && s.state.connected))') and time.time() < end:
+    time.sleep(0.3)
+res = {'key': ev(sw, 'chrome.commands.getAll().then(a => a.find(c => c.name === "annotate").shortcut)')}
+x, y = js("(()=>{const r=document.getElementById('b').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()")
+ev(sw, 'annotate()')
+time.sleep(1)
+res['badge'] = ev(sw, 'chrome.action.getBadgeText({})')
+for kind in ('mouseMoved', 'mousePressed', 'mouseReleased'):
+    _send({'method': 'Input.dispatchMouseEvent', 'person': True, 'params': {'type': kind, 'x': x, 'y': y, 'button': 'none' if kind == 'mouseMoved' else 'left', 'clickCount': 1}})
+box = attach('note.html')
+time.sleep(0.5)
+res['shot'] = ev(box, 'document.getElementById("shot").naturalWidth > 0')
+res['what'] = ev(box, 'document.getElementById("what").textContent')
+ev(box, 'document.getElementById("text").value = "Make it green"; document.getElementById("send").click()')
+res['notes'] = annotations(wait=10)
+res['count'] = js("document.getElementById('n').textContent")
+time.sleep(0.5)
+res['open'] = any('note.html' in t['url'] for t in cdp('Target.getTargets')['targetInfos'])
+res['after'] = ev(sw, 'chrome.action.getBadgeText({})')
+# Holding the shortcut down repeats it: one pick on a page, one message where there is nothing to annotate.
+boxes = lambda: sum('note.html' in t['url'] for t in cdp('Target.getTargets')['targetInfos'])
+hold = 'new Promise(async done => { for (let i = 0; i < 20; i++) { onCommand("annotate"); await new Promise(r => setTimeout(r, 60)) } done() })'
+ev(sw, hold); time.sleep(0.5)
+res['held'] = [ev(sw, 'picking'), boxes()]
+ev(sw, 'port.postMessage({cmd: "annotate", target})'); time.sleep(1.5)
+res['cancelled'] = [ev(sw, 'picking'), boxes()]
+cdp('Target.activateTarget', targetId=next(t['targetId'] for t in cdp('Target.getTargets')['targetInfos'] if t['url'] == 'about:blank' and t['type'] == 'page'))
+time.sleep(0.5); ev(sw, hold); time.sleep(1)
+res['nowhere'] = [ev(sw, 'picking'), boxes(), ev(attach('note.html'), 'document.getElementById("what").textContent')]
+print(json.dumps(res))
+""", tab)
+    assert out.returncode == 0, out.stderr
+    res = json.loads(out.stdout.strip().splitlines()[-1])
+    assert res["key"] in ("Alt+A", "⌥A") and res["badge"] == "pick" and res["what"] == "<button> Add" and res["shot"], res
+    assert [(n["note"], n["element"]["selector"]) for n in res["notes"]] == [("Make it green", "#b")]
+    assert res["held"] == [True, 0] and res["cancelled"] == [False, 0], res
+    assert res["nowhere"] == [False, 1, "Paddock can't annotate this page. Open a website and try again."], res
+    assert res["count"] == "0" and not res["open"] and res["after"] == "", res  # not clicked; the note window closed itself

@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Paddock note</title><style>
+:root{--ink:#1d1d1f;--muted:#6e6e73;--line:#d8d8dc;--accent:#2f6df6;--bg:#fff}
+@media (prefers-color-scheme:dark){:root{--ink:#f2f2f3;--muted:#9a9aa1;--line:#3a3a40;--accent:#5b8cff;--bg:#1a1a1d}}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;padding:14px;display:flex;flex-direction:column;gap:10px;background:var(--bg);color:var(--ink);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+h1{font-size:15px;margin:0;font-weight:650}#shot{max-width:100%;max-height:110px;object-fit:contain;align-self:flex-start;border:1px solid var(--line);border-radius:6px}
+#what{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#what b{color:var(--ink)}
+textarea{flex:1;font:inherit;font-size:14px;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:8px;padding:9px;resize:none;outline-color:var(--accent)}
+footer{display:flex;gap:8px;align-items:center}[hidden]{display:none}#say{flex:1;color:var(--muted)}
+button{font:inherit;font-weight:550;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:7px;padding:5px 12px;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+</style></head><body><h1 id="title">Leave a note for your agent</h1><img id="shot" alt="The element you picked" hidden><div id="what"></div><textarea id="text" aria-label="Note for your agent" placeholder="What should your agent know or do?"></textarea>
+<footer><span id="say" role="status"></span><button id="copy">Copy as text</button><button id="send" class="primary">Send</button></footer>
+<script src="note.js"></script></body></html>

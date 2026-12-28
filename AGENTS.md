@@ -14,6 +14,7 @@ Core code lives in `src/paddock/`:
 - `helpers.py` — CDP wrapper and core browser primitives auto-imported into the scripts the CLI reads from stdin
 - `run.py` — the `paddock` CLI (cold path, subcommands)
 - `fast.py` / `zygote.py` — the `paddock` entry point and the warm interpreter it hands scripts to
+- `picker.py` — annotate: the person picks an element and leaves a note (`annotations()`)
 - `watch.py` — the `paddock watch` dashboard; `setup.py` — `paddock setup`; `checks.py` — `paddock check-throttle`
 
 `SKILL.md` tells agents how to use the harness and CLI.
