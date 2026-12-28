@@ -23,7 +23,7 @@ other's pages. `browser_list_tabs` shows every tab, and `browser_use_tab` takes 
 - Acting: `browser_click_ref` (returns what changed), `browser_observe`, `browser_fill_ref`, `browser_click`
   (coordinates), `browser_type`, `browser_fill` (CSS selector), `browser_press`, `browser_scroll`, `browser_goto`,
   `browser_upload_file`
-- The person: `browser_ask_human` (a login, MFA, a choice only they can make; they answer in `paddock watch`)
+- The person: `browser_ask_human` (a login, MFA, a choice only they can make; they answer in a pop-up or `paddock watch`)
 - Waiting: `browser_wait`, `browser_wait_for_load`, `browser_wait_for_element`
 - Other: `browser_cdp` (raw CDP on the tab), `browser_http_get` (no browser), `browser_start_recording`,
   `browser_stop_recording`

@@ -28,6 +28,7 @@ def _runtime_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setenv("PD_RUNTIME_DIR", str(tmp_path))
     # A cold run starts a warm zygote that outlives the test by an hour; integration tests drop PD_* and get theirs.
     monkeypatch.setenv("PD_ZYGOTE", "0")
+    monkeypatch.setenv("PD_NOTIFY", "0")  # no pop-ups or notifications on the screen of whoever runs the tests
     monkeypatch.delenv("CLAUDE_CODE_CHILD_SESSION", raising=False)  # tests may themselves run inside a sub-agent
 
 

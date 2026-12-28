@@ -1128,25 +1128,30 @@ def responses(match="", body=True, limit=5):
 # --- the person ---
 def ask_human(message, timeout=100, kind="ask", activate=True):
     """Hand the tab to the person and wait: a login, MFA, a CAPTCHA, a choice only they can make.
-    They get a desktop notification and answer in `paddock watch` (or `paddock answer t3 done`).
+    They answer in a pop-up, or in `paddock watch` when it is open.
     Returns {"answer": "done"|"approve"|"deny", "note": ...}. Raises still-waiting after `timeout` s
-    (keep it under your shell tool's limit); call it again with the same message to keep waiting."""
+    (keep it under your shell tool's limit); call it again with the same message to keep waiting. Raises
+    answer-in-chat when they would rather tell you in the conversation."""
     r = _send({"meta": "ask", "message": message, "kind": kind, "activate": activate})
     tab, ask_id = r["tab"], r["ask"]
     from .watch import watch_url
-    where = watch_url(NAME) or "`paddock watch`"
-    print(f"waiting for the person on {tab}: {message} (they answer in {where} or with `paddock answer {tab} done`)",
-          file=sys.stderr)
+    where = ("the pop-up or " if r.get("popup") else "") + (watch_url(NAME) or "`paddock watch`")
+    print(f"waiting for the person on {tab}: {message} (they answer in {where})", file=sys.stderr)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         ask = _send({"meta": "ask_status"}).get("ask") or {}
         if ask.get("id") != ask_id:
             raise RuntimeError(f"question-replaced: another question replaced yours on {tab}. Ask again if you still need it.")
+        if ask.get("answer") == "chat":
+            raise RuntimeError(f"answer-in-chat: the person will answer in your conversation. Ask them there: {message}")
         if ask.get("answer"):
             return {"answer": ask["answer"], "note": ask.get("note", "")}
         time.sleep(1)
+    if kind == "approve":
+        raise RuntimeError(f"still-waiting: the person has not approved this on {tab} yet. Nothing was clicked. Tell them "
+                           f"what needs approving and that they approve it in {where}, not in chat; then click again.")
     raise RuntimeError(f"still-waiting: the person has not answered on {tab} yet. Call ask_human(...) again with the "
-                       "same message to keep waiting, or tell the user what you need.")
+                       "same message to keep waiting, or ask them in chat.")
 
 
 def journal(tab=None, limit=20):

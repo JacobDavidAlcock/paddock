@@ -43,7 +43,8 @@ that tidies the session's tabs. `--dry-run` shows the changes first; `--no-memor
 also registers the MCP server; `--alias` adds a `browser-harness` command that runs paddock. Remove an old
 `browser-harness` or `browser-use` skill directory if the agent keeps picking it.
 
-Then open `paddock watch` once: it is where agents' questions and approvals reach you.
+Then open `paddock watch` to follow your agents live. While it is open, their questions and approvals show there.
+Otherwise a pop-up asks you.
 
 Optional, in each repository where agents should log in for you: `paddock secrets init`, then fill in
 `.paddock/.env` (`paddock guide logins`).

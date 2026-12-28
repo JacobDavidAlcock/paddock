@@ -14,8 +14,9 @@ changing a daemon setting.
 - `all`: also every form submit.
 - `off`: never ask.
 
-The person answers in `paddock watch` or with `paddock answer t3 approve|deny [note]`. A denial raises
-`denied-by-person: ... Nothing was clicked.`: stop and tell the user.
+The person approves in a pop-up, in `paddock watch` or in the Chrome extension. A yes in chat does not count, and
+`paddock answer t3` can deny but not approve: an agent could run it too. An approval the agent does not collect within
+5 minutes expires. A denial raises `denied-by-person: ... Nothing was clicked.`: stop and tell the user.
 
 ## Sites (`PD_DENY`, `PD_ALLOW`, daemon)
 
@@ -36,7 +37,11 @@ helpers is refused with `read-only`. `js()` still runs: scripts are trusted code
 
 - `paddock watch`: every agent tab live; Take over (pause + bring to front), Pause, Resume, Close.
 - A paused tab refuses agent commands with `tab-paused`; agents should wait and retry.
-- `ask_human("...")` notifies the person (desktop notification; `PD_NOTIFY=0` turns it off) and waits.
+- `ask_human("...")` asks the person and waits. While `paddock watch` is on screen the question shows there, with a
+  desktop notification. Otherwise a pop-up asks, with the buttons **Answer in chat** and **Done**.
+- If they choose **Answer in chat**, `ask_human()` raises `answer-in-chat`: ask them in the conversation.
+- On Linux the pop-up needs `zenity` or `kdialog`. Without one, or over SSH, open `paddock watch` to answer.
+- `PD_POPUP=0` turns pop-ups off, `PD_NOTIFY=0` pop-ups and notifications (daemon).
 
 ## Logins
 

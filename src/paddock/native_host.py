@@ -65,7 +65,7 @@ def main():
         try:
             if msg.get("cmd") == "answer":
                 r = _daemon({"meta": "answer", "tab": msg["tab"], "answer": msg.get("answer", "done"),
-                             "ask": msg.get("ask"), "note": msg.get("note", "")})
+                             "ask": msg.get("ask"), "note": msg.get("note", ""), "via": "extension"})
                 _write({"type": "answered", "tab": msg["tab"], "result": r})
             elif msg.get("cmd") == "state":
                 _write(_state())

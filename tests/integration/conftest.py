@@ -82,7 +82,7 @@ def browser(request):
     )
     port, path = devtools_endpoint(profile)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PD_", "BH_", "BU_", "CLAUDE_CODE"))}
-    env.update({"PD_NAME": f"test-{uuid.uuid4().hex[:8]}", "PD_HOME": home, "PD_CDP_WS": f"ws://127.0.0.1:{port}{path}"})
+    env.update({"PD_NAME": f"test-{uuid.uuid4().hex[:8]}", "PD_HOME": home, "PD_NOTIFY": "0", "PD_CDP_WS": f"ws://127.0.0.1:{port}{path}"})
 
     def run(code, tab=None, check=True, module="paddock.run", cwd=None):
         argv = [sys.executable, "-m", module] + ([tab] if tab else [])

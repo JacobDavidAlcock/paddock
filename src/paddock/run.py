@@ -94,7 +94,7 @@ Commands:
   paddock setup extension     the Chrome extension: agent tabs grouped and coloured, questions in the toolbar
   paddock watch               open the live dashboard: every agent tab, questions waiting for you, activity
   paddock log [t3|all] [-n N] [-f]   recent agent actions (-f: follow)
-  paddock answer t3 [done|approve|deny] [note]   answer an agent waiting in ask_human()
+  paddock answer t3 [done|deny] [note]   answer an agent waiting in ask_human()
   paddock pause t3 | resume t3       stop or let an agent drive a tab
   paddock release [t3 ...] [--task NAME] [--hook]   close what agents opened, give back the rest
   paddock check-throttle      measure how much this Chrome slows background agent tabs
@@ -197,7 +197,7 @@ def _person_cli(cmd, rest):
                 time.sleep(1)
         tab = rest[0] if rest and re.fullmatch(r"t\d+", rest[0]) else None
         if not tab:
-            print(f"usage: {_cli_name()} {cmd} t3" + (" [done|approve|deny] [note]" if cmd == "answer" else ""), file=sys.stderr)
+            print(f"usage: {_cli_name()} {cmd} t3" + (" [done|deny] [note]" if cmd == "answer" else ""), file=sys.stderr)
             return 2
         if cmd == "answer":
             answer = rest[1] if len(rest) > 1 and rest[1] in ("done", "approve", "deny") else "done"

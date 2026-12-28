@@ -57,7 +57,7 @@ paddock watch
 
 - **Every agent tab, live.** Each card streams its tab as it repaints. Click one to watch it full size.
 - **Questions come to you.** An agent can ask for help (`ask_human("Please log in")`), and payment clicks wait for
-  your approval. Approve, deny or reply with a note.
+  your approval. Approve, deny or reply with a note. If the dashboard isn't open, a pop-up asks you instead.
 - **Take over, pause, replay.** Take a tab and finish the job yourself, pause an agent, or scrub through a replay
   of what it did. Passwords are masked in replays.
 - **In Chrome too.** `paddock setup extension` puts each agent's tabs in a named, coloured tab group, and shows
@@ -171,9 +171,9 @@ result. Run `--tool paddock` and `--tool browser-harness` to compare success rat
 Agents read web pages, and a page can carry instructions meant for them (prompt injection). Paddock can't stop
 a model from being fooled, so it limits what a fooled agent can do:
 
-- **Payments wait for you.** A click that pays, buys, subscribes or submits card details asks you first, in
-  `paddock watch` or with `paddock answer`. `PD_CONFIRM=destructive` adds deletes and cancellations;
-  `PD_CONFIRM=all` adds every form submit.
+- **Payments wait for you.** A click that pays, buys, subscribes or submits card details asks you first, in a
+  pop-up, `paddock watch` or the Chrome extension. The agent can't approve it with `paddock answer`.
+  `PD_CONFIRM=destructive` adds deletes and cancellations; `PD_CONFIRM=all` adds every form submit.
 - **Agents never see your passwords.** `login("github")` types them into the page, and with `GITHUB_URL` set, only
   on that site.
 - **You choose the sites.** `PD_DENY=bank.com` keeps agents off a site, `PD_ALLOW=github.com` keeps them on a list,

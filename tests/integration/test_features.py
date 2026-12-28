@@ -83,7 +83,9 @@ def test_a_payment_click_waits_for_the_persons_approval(browser):
     pending = run.json("import json; print(json.dumps([t for t in list_tabs() if t.get('ask')]))")
     assert pending and pending[0]["ask"]["kind"] == "approve" and "Place order" in pending[0]["ask"]["message"]
     assert run.json(f"import json; print(json.dumps(js('document.title')))", tab) == "Shop"  # not clicked yet
-    run(f"from paddock.helpers import _send; _send({{'meta': 'answer', 'tab': {tab!r}, 'answer': 'approve', 'person': True}})")
+    approve = f"from paddock.helpers import _send; _send({{'meta': 'answer', 'tab': {tab!r}, 'answer': 'approve', 'person': True%s}})"
+    assert "approve-in-person" in run(approve % "", check=False).stderr  # as `paddock answer` sends it: an agent could too
+    run(approve % ", 'via': 'dashboard'")
     worker.join(30)
     assert res["out"].strip().endswith("paid")
     assert "the person approved clicking 'Place order" in res["out"]  # said in the result: the agent never has to guess

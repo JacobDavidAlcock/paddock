@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import _ipc as ipc
 from ._ipc import _cdp_keys, _safe_connection_label
-from . import paths
+from . import paths, popup
 from .pace import PACES
 from cdp_use.client import CDPClient
 
@@ -245,6 +245,9 @@ def _notify(message):
         pass
 
 
+ASK_IDLE = 60.0  # s after the agent last checked for its answer that a pop-up closes: nobody is waiting on it any more
+APPROVAL_TTL = 300.0  # s an approval waits for the agent to collect it: an old yes must not cover a later click
+POPUP_MIN = 0.4  # s; a pop-up that ends sooner failed to show, or caught a key meant for another window
 REQUEST_HOLD = 120.0  # > the longest client wait (60 s screenshot)
 
 
@@ -574,6 +577,9 @@ class Daemon:
         self.own_targets = set()  # every targetId this daemon attached (Target.getTargets shows them attached)
         self.browser_sessions = set()  # sessions from Target.attachToBrowserTarget: browser-wide, like no session
         self.contexts = {}  # context name -> browserContextId (new_tab(context="work"))
+        self.dashboard, self.dashboard_seen = None, 0.0  # `paddock watch`: its address, and when it was last on screen
+        self.popup_lock = asyncio.Lock()  # one pop-up at a time, however many agents ask
+        self.popups = set()  # ids of the questions that have, or wait for, a pop-up
         self.journal_dir = None  # set by start(): where the daily journal files go
 
     # --- tab registry ---
@@ -614,6 +620,9 @@ class Daemon:
             if t.blocked:
                 msg, t.blocked = t.blocked, None
                 raise RuntimeError(msg)
+            if self.dashboard and self.info.get(t.target, {}).get("url", "").startswith(self.dashboard):
+                raise RuntimeError("person-only: this tab is `paddock watch`, where the person answers you. Nothing was "
+                                   "sent. Leave it to them and work in another tab.")
         if not touch:
             return t
         t.seen = time.time()
@@ -1340,6 +1349,9 @@ class Daemon:
                 for w in waits:
                     w.cancel()
             return {"frames": newer()}
+        if meta == "dashboard":  # `paddock watch` is on screen: questions show there, not in a pop-up
+            self.dashboard, self.dashboard_seen = req.get("url"), time.time()
+            return {"ok": True}
         if meta in ("pause", "resume", "answer", "show", "live"):  # the person: `paddock watch`, the CLI
             t = self._resolve({**req, "person": True}, hold=False, touch=False)
             if meta == "live":  # a viewer opened, renewed or closed a tab's live view
@@ -1366,9 +1378,13 @@ class Daemon:
             if req.get("ask") and req["ask"] != t.ask["id"]:  # the agent asked something else since the person read it
                 return {"error": f"question-changed: tab {t.handle} now asks: {t.ask['message']}"}
             answer = str(req.get("answer") or "done")
-            if answer not in ("done", "approve", "deny"):
-                return {"error": "answer must be done, approve or deny"}
-            t.ask.update(answer=answer, note=str(req.get("note") or "")[:500])
+            allowed = ("approve", "deny") if t.ask["kind"] == "approve" else ("done", "approve", "deny")
+            if answer not in allowed:
+                return {"error": f"bad-answer: answer {t.handle} with {' or '.join(allowed)}"}
+            if t.ask["kind"] == "approve" and answer == "approve" and req.get("via") not in ("dashboard", "extension"):
+                return {"error": "approve-in-person: an agent could run this command too, so only the person can approve, "
+                                 "in the pop-up, `paddock watch` or the Chrome extension. Nothing was approved."}
+            t.ask.update(answer=answer, note=str(req.get("note") or "")[:500], answered=time.time())
             return {"tab": t.handle, "answer": answer}
         if meta == "iframe_target":
             t = self._resolve(req)
@@ -1378,6 +1394,8 @@ class Daemon:
             return {"target_id": None}
         if meta == "ask_status":
             t = self._resolve(req, gate=False, touch=False)
+            if t.ask:
+                t.ask["polled"] = time.time()
             if t.ask and t.ask.get("answer"):
                 t.ask["delivered"] = True  # the agent has its answer: the same question asked later is a new one
             return {"ask": t.ask}
@@ -1385,15 +1403,17 @@ class Daemon:
             t = self._resolve(req, gate=False)
             kind = "approve" if req.get("kind") == "approve" else "ask"
             message = _clip(req.get("message") or "", 300)
-            if t.ask and not t.ask.get("delivered") and t.ask["message"] == message and t.ask["kind"] == kind:
-                # The same question asked again (after still-waiting): keep waiting on it, or collect the answer the
-                # person gave in between.
-                return {"tab": t.handle, "ask": t.ask["id"]}
-            t.ask = {"id": os.urandom(4).hex(), "kind": kind, "message": message, "answer": None, "note": "", "at": time.time()}
-            _notify(f"{t.label or 'An agent'} ({t.handle}): {t.ask['message']}")
-            if req.get("activate"):
-                await self.cdp.send_raw("Target.activateTarget", {"targetId": t.target})
-            return {"tab": t.handle, "ask": t.ask["id"]}
+            now = time.time()
+            stale = kind == "approve" and t.ask and t.ask.get("answer") and now - t.ask["answered"] > APPROVAL_TTL
+            again = t.ask and not stale and not t.ask.get("delivered") and t.ask["message"] == message and t.ask["kind"] == kind
+            if again:  # after still-waiting: keep waiting on it, or collect the answer the person gave in between
+                t.ask["polled"] = now
+            else:
+                t.ask = {"id": os.urandom(4).hex(), "kind": kind, "message": message, "answer": None, "note": "", "at": now,
+                         "polled": now}
+                if req.get("activate"):
+                    await self.cdp.send_raw("Target.activateTarget", {"targetId": t.target})
+            return {"tab": t.handle, "ask": t.ask["id"], "popup": self._reach_person(t, notify=not again)}
         # Everything below acts on the request's tab.
         t = self._resolve(req)
         if meta == "responses":
@@ -1447,6 +1467,48 @@ class Daemon:
             info = (await self.cdp.send_raw("Target.getTargetInfo", {"targetId": t.target}))["targetInfo"]
             return {"tab": t.handle, "targetId": t.target, "url": info.get("url", ""), "title": info.get("title", "")}
         return {"error": f"unknown request {meta!r}: this daemon speaks protocol {ipc.PROTOCOL}; run paddock --reload"}
+
+    def _dashboard_open(self):
+        return time.time() - self.dashboard_seen < 5
+
+    def _reach_person(self, t, notify):
+        """Put t.ask in front of the person: a pop-up unless `paddock watch` is on screen, else a notification.
+        Returns whether a pop-up shows it, now or once the dashboard closes."""
+        ask, text = t.ask, f"{t.label or 'An agent'} ({t.handle}): {t.ask['message']}"
+        can = popup.command(ask["kind"], text) is not None
+        if notify and (not can or self._dashboard_open()):
+            _notify(text)
+        if can and ask["answer"] is None and ask["id"] not in self.popups:
+            self.popups.add(ask["id"])
+            self.popup_task = asyncio.get_running_loop().create_task(self._popup(t, ask, text))
+        return can
+
+    async def _popup(self, t, ask, text):
+        """Show `ask` until it is answered, here or anywhere else, or its agent stops waiting."""
+        proc, shown = None, 0.0
+        try:
+            async with self.popup_lock:
+                while t.ask is ask and ask["answer"] is None and time.time() - ask["polled"] < ASK_IDLE:
+                    if self._dashboard_open():
+                        if proc:
+                            proc.kill()
+                            proc = None
+                    elif proc is None:
+                        proc, shown = popup.show(ask["kind"], text), time.monotonic()
+                        if proc is None:
+                            return _notify(text)
+                    elif proc.poll() is not None:
+                        answer = popup.answer(proc, ask["kind"])
+                        if answer is None or time.monotonic() - shown < POPUP_MIN:
+                            log(f"popup: no answer (exit {proc.returncode})")
+                            return _notify(text)
+                        ask.update(answer=answer, answered=time.time())
+                        return
+                    await asyncio.sleep(0.1)
+        finally:
+            self.popups.discard(ask["id"])
+            if proc and proc.poll() is None:
+                proc.kill()
 
     async def _context(self, name):
         """browserContextId for new_tab(context=...): "fresh" is new every time (gone with its last tab);

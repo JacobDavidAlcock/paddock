@@ -4,7 +4,7 @@ A small page on 127.0.0.1 with a random token in its URL. It shows each agent ta
 only while the page is open, and sends a frame only when the tab repaints), the
 questions agents are waiting on, and recent actions; you can answer, take over, pause or close.
 Nothing leaves the machine: it talks to the local daemon over its socket."""
-import base64, json, os, secrets, sys, threading, time
+import base64, json, os, secrets, socket, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -32,8 +32,10 @@ def url_file(name=NAME):
 def watch_url(name=NAME):
     """The running dashboard's URL, for messages that send the person there; None if it is not running."""
     try:
-        return url_file(name).read_text().strip() or None
-    except OSError:
+        url = url_file(name).read_text().strip()
+        socket.create_connection(("127.0.0.1", urlparse(url).port or 0), timeout=0.5).close()  # killed: its file stays
+        return url
+    except (OSError, ValueError):
         return None
 
 
@@ -63,7 +65,8 @@ def state(activity=0):
 
 ACTIONS = {
     "answer": lambda b: daemon({"meta": "answer", "tab": b["tab"], "answer": b.get("answer", "done"), "note": b.get("note", ""),
-                                "ask": b.get("ask")}),
+                                "ask": b.get("ask"), "via": "dashboard"}),
+    "here": lambda b: daemon({"meta": "dashboard", "url": f"http://127.0.0.1:{Handler.port}/"}),
     "pause": lambda b: daemon({"meta": "pause", "tab": b["tab"]}),
     "resume": lambda b: daemon({"meta": "resume", "tab": b["tab"]}),
     "takeover": lambda b: daemon({"meta": "pause", "tab": b["tab"], "activate": True}),
@@ -408,7 +411,7 @@ function collapse() {
 document.addEventListener("keydown", e => { if (e.key === "Escape") collapse(); });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { live([]); if (big.tab) { const tab = big.tab; collapse(); big.resume = tab; } }
-  else { refresh(); if (big.resume) expand(big.resume); }
+  else { here(); refresh(); if (big.resume) expand(big.resume); }
 });
 // An agent's colour: the extension's hash of the same key, so a card matches its tab group in Chrome.
 const COLORS = ["blue", "green", "purple", "cyan", "orange", "pink", "yellow", "red"];
@@ -518,6 +521,9 @@ async function refresh() {
   finally { busy = false; }
 }
 refresh(); setInterval(refresh, 1000);
+// Apart from refresh(), which rests while you type a note: while this is on screen, questions come here, not in a pop-up.
+const here = () => { if (!document.hidden) api("/api/here", {}).catch(() => {}); };
+here(); setInterval(here, 1000);
 </script></body></html>"""
 # Sulky, Paddock's horse, the extension's icon too. Inline: the server answers nothing without the token, and a
 # browser asks for an icon without one.
